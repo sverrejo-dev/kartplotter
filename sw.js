@@ -1,7 +1,8 @@
 /* Båtplan Kartplotter: service worker.
    App-filene lagres så appen starter uten nett. Kartruter fra Kartverket lagres i «tiles» første gang de vises,
-   og hentes derfra senere (også uten nett). Øk V når app-filene endres. */
-const V = 'v2';
+   og hentes derfra senere (også uten nett). Mangler en kartrute uten nett, lages den av et grovere nivå som er lagret,
+   så kartet blir uskarpt i stedet for tomt. Øk V når app-filene endres. */
+const V = 'v3';
 const SHELL = 'shell-' + V, TILES = 'tiles';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'lib/leaflet.js', 'lib/leaflet.css',
   'data/routes.json', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
@@ -30,8 +31,30 @@ async function tile(req) {
     if (r.ok) c.put(req.url, r.clone());
     return r;
   } catch (err) {
-    return new Response('', { status: 504, statusText: 'Uten nett' });
+    return (await upscale(c, req.url)) || new Response('', { status: 504, statusText: 'Uten nett' });
   }
+}
+/* uten nett: klipp ut riktig del av en lagret kartrute 1–4 nivåer opp, og forstørr den (lagres ikke) */
+async function upscale(c, url) {
+  const m = url.match(/\/(\d+)\/(\d+)\/(\d+)\.png$/);
+  if (!m || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return null;
+  const z = +m[1], y = +m[2], x = +m[3];
+  for (let k = 1; k <= 4 && z - k >= 5; k++) {
+    const px = x >> k, py = y >> k;
+    const hit = await c.match(url.replace(/\/\d+\/\d+\/\d+\.png$/, `/${z - k}/${py}/${px}.png`), { ignoreVary: true, ignoreSearch: true });
+    if (!hit) continue;
+    try {
+      const bmp = await createImageBitmap(await hit.blob());
+      const sub = bmp.width / (1 << k), sx = (x - (px << k)) * sub, sy = (y - (py << k)) * sub;
+      const cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d');
+      g.imageSmoothingEnabled = true;
+      g.drawImage(bmp, sx, sy, sub, sub, 0, 0, 256, 256);
+      if (bmp.close) bmp.close();
+      const blob = await cv.convertToBlob({ type: 'image/png' });
+      return new Response(blob, { headers: { 'Content-Type': 'image/png', 'X-Kartplotter': 'forstorret-' + (z - k) } });
+    } catch (err) { return null; }
+  }
+  return null;
 }
 async function shell(req, e) {
   const c = await caches.open(SHELL);

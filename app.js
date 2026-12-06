@@ -1,7 +1,7 @@
 /* Båtplan Kartplotter: GPS-kartplotter for iPad, laget for en Nordkapp Noblesse 25 med hjemmehavn i Mandal.
    Sjøkart: Kartverket (sjokartraster, CC BY 4.0). Vær: MET Norge. Ruter: Båtplan Mandal. */
 'use strict';
-const VER = '1.0';
+const VER = '1.1';
 const $ = s => document.querySelector(s);
 const NM = 1852, KN = 1.943844;                    // meter per nautisk mil, m/s -> knop
 const BOAT = { n: 'Nordkapp Noblesse 25', cruise: 28, wOk: 7, wMax: 12, hOk: .7, hMax: 1.5 };
@@ -12,20 +12,20 @@ const tileUrl = (z, x, y) => TILE.replace('{z}', z).replace('{y}', y).replace('{
 const QS = new URLSearchParams(location.search);
 
 /* ---------- tilstand ---------- */
-const DEF = { mode: 'auto', follow: true, ahead: true, vec: 6, cruise: BOAT.cruise,
-  ly: { led: true, ferry: true, dest: true, track: true }, nav: null, mob: null, anchor: null, last: null, packs: {}, zoom: 14 };
+const DEF = { mode: 'auto', follow: true, ahead: true, autoZoom: true, remind: true, vec: 6, cruise: BOAT.cruise,
+  ly: { led: true, ferry: true, dest: true, track: true }, nav: null, mob: null, anchor: null, last: null, packs: {}, zoom: 14, seen: false };
 const st = Object.assign({}, DEF, safeJSON(localStorage.getItem('plotter-v1'), {}));
 st.ly = Object.assign({}, DEF.ly, st.ly);
 function safeJSON(s, d) { try { return s ? JSON.parse(s) : d; } catch (e) { return d; } }
 let saveT = 0;
-function save() { clearTimeout(saveT); saveT = setTimeout(() => localStorage.setItem('plotter-v1', JSON.stringify(st)), 300); }
+function save() { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem('plotter-v1', JSON.stringify(st)); } catch (e) { } }, 300); }
 
 let R = null;                 // ruter fra Båtplan
 let fix = null;               // siste posisjon {p, acc, t, sog, cog}
 let prev = null, sogS = null, cogS = null, rot = 0;
 let started = false, demo = null, watchId = null, gpsErr = null;
 let wx = safeJSON(localStorage.getItem('plotter-wx'), null);
-let wl = null, ac = null, alarmT = null, dl = null, notice = null;
+let wl = null, ac = null, alarmT = null, dl = null, notice = null, updReady = false, locked = false;
 let tab = 'nav', pin = null, pendingHome = false;
 
 /* turlogg: [lat, lon, unix-sek, fart] */
@@ -35,6 +35,11 @@ if (track.length && Date.now() / 1000 - track[track.length - 1][2] > 12 * 3600) 
 }
 let trackSaveT = 0;
 function saveTrack() { clearTimeout(trackSaveT); trackSaveT = setTimeout(() => { try { localStorage.setItem('plotter-track', JSON.stringify(track)); } catch (e) { } }, 4000); }
+/* lagre alt med en gang: før appen legges bort eller lastes på nytt */
+function flush() {
+  clearTimeout(saveT); clearTimeout(trackSaveT);
+  try { localStorage.setItem('plotter-v1', JSON.stringify(st)); localStorage.setItem('plotter-track', JSON.stringify(track)); } catch (e) { }
+}
 
 /* ---------- geometri ---------- */
 const ER = 6371008.8, rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
@@ -76,6 +81,7 @@ const fmtDist = m => nmParts(m).join(' ');
 const hhmm = t => new Date(t).toLocaleTimeString('nb-NO', { hour: '2-digit', minute: '2-digit' });
 function dur(ms) {
   const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 1) return '<1 min';
   if (m < 60) return m + ' min';
   return Math.floor(m / 60) + ' t' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
 }
@@ -87,6 +93,8 @@ const fmtPos = p => [dm(p[0], 'N', 'S', 2), dm(p[1], 'Ø', 'V', 3)];
 const DIRS = ['nord', 'nordøst', 'øst', 'sørøst', 'sør', 'sørvest', 'vest', 'nordvest'];
 const DIRK = ['N', 'NØ', 'Ø', 'SØ', 'S', 'SV', 'V', 'NV'];
 const dirIx = d => Math.round(((d % 360) + 360) % 360 / 45) % 8;
+const C16 = ['N', 'NNØ', 'NØ', 'ØNØ', 'Ø', 'ØSØ', 'SØ', 'SSØ', 'S', 'SSV', 'SV', 'VSV', 'V', 'VNV', 'NV', 'NNV'];
+const c16 = d => C16[Math.round(((d % 360) + 360) % 360 / 22.5) % 16];
 
 /* ---------- sol (etter suncalc) ---------- */
 function sunTimes(date, lat, lng) {
@@ -115,13 +123,13 @@ function sunNow() {
   const p = fix ? fix.p : st.last || homeP(), now = new Date();
   return { now, ...sunTimes(now, p[0], p[1]), tom: sunTimes(new Date(now.getTime() + 864e5), p[0], p[1]) };
 }
+/* auto: dagmodus mens sola er oppe, ellers skumring. Rødt nattlys velger du selv. */
 function autoMode() {
   const s = sunNow(), t = s.now;
   if (!s.rise) return 'dag';
-  if (t >= s.rise && t < s.set) return 'dag';
-  if ((s.nDusk && t >= s.set && t < s.nDusk) || (s.nDawn && t >= s.nDawn && t < s.rise)) return 'skumring';
-  return 'natt';
+  return t >= s.rise && t < s.set ? 'dag' : 'skumring';
 }
+function isDark() { const s = sunNow(); return !!s.nDusk && (s.now >= s.nDusk || s.now < s.nDawn); }
 function applyMode() {
   const m = st.mode === 'auto' ? autoMode() : st.mode;
   if (document.body.dataset.mode !== m) { document.body.dataset.mode = m; drawBoat(); }
@@ -137,13 +145,20 @@ const map = L.map('map', { zoomControl: false, minZoom: 5, maxZoom: 18, zoomSnap
 map.attributionControl.setPrefix(false);
 const chart = L.tileLayer(TILE, { maxNativeZoom: 17, maxZoom: 18, minZoom: 5, crossOrigin: true, keepBuffer: 3, className: 'chart',
   attribution: 'Sjøkart © <a href="https://kartverket.no">Kartverket</a> · Vær © MET Norge' }).addTo(map);
+let tileHintAt = 0;
+chart.on('tileerror', () => {
+  if (navigator.onLine || !started || Date.now() - tileHintAt < 90e3) return;
+  tileHintAt = Date.now();
+  toast('Dette området er ikke lastet ned i så mye detalj. Zoom ut, eller last ned kart under Meny → Offline-kart når du har nett.', 7000);
+});
 map.createPane('routes').style.zIndex = 420;
 map.createPane('boat').style.zIndex = 640;
 const lyLed = L.layerGroup(), lyFerry = L.layerGroup(), lyDest = L.layerGroup(), lyHome = L.layerGroup().addTo(map);
 const lyTrack = L.polyline([], { color: '#1f4bff', weight: 3.5, opacity: .85, interactive: false });
 const lyRoute = L.layerGroup().addTo(map), lyVec = L.layerGroup().addTo(map), lyAnchor = L.layerGroup().addTo(map), lyMob = L.layerGroup().addTo(map), lyPin = L.layerGroup().addTo(map);
 const accCircle = L.circle(RIVER, { radius: 10, stroke: false, fillColor: '#1f4bff', fillOpacity: .12, interactive: false });
-const BOATSVG = `<svg viewBox="0 0 56 56"><path d="M28 3c7 9 11 19 11 31v14a5 5 0 0 1-5 5H22a5 5 0 0 1-5-5V34c0-12 4-22 11-31z" fill="#ff6a2b" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><path d="M21 30h14l-2 7H23z" fill="#0b1630" opacity=".85"/><circle cx="28" cy="45" r="2.6" fill="#fff"/></svg>`;
+/* båten sett ovenfra: mørkt skrog med hvit kant og oransje frontrute/motor, synlig både på sjø, land og oransje rute */
+const BOATSVG = `<svg viewBox="0 0 56 56"><rect class="motor" x="24.2" y="48.5" width="7.6" height="6.5" rx="2"/><path class="hull" d="M28 3c7.2 8.4 11.5 18.8 11.5 30.6V46a5 5 0 0 1-5 5h-13a5 5 0 0 1-5-5V33.6C16.5 21.8 20.8 11.4 28 3z"/><path class="glass" d="M20.3 29h15.4l-2.1 7.2H22.4z"/></svg>`;
 const boat = L.marker(RIVER, { icon: L.divIcon({ className: '', html: `<div class="boat still">${BOATSVG}</div>`, iconSize: [56, 56], iconAnchor: [28, 28] }), pane: 'boat', interactive: false, keyboard: false });
 
 function drawOverlays() {
@@ -166,18 +181,21 @@ function layers() {
   const want = [[lyLed, st.ly.led], [lyFerry, st.ly.ferry], [lyDest, st.ly.dest && z >= 10], [lyTrack, st.ly.track]];
   for (const [l, on] of want) { if (on && !map.hasLayer(l)) l.addTo(map); if (!on && map.hasLayer(l)) map.removeLayer(l); }
 }
-map.on('zoomend', () => { layers(); st.zoom = map.getZoom(); save(); scaleBar(); });
+map.on('zoomend', () => { panning = false; layers(); st.zoom = map.getZoom(); save(); scaleBar(); });
 map.on('moveend', scaleBar);
 
+/* aktiv rute: tilbakelagt del grå, resten oransje med hvit kant */
 function drawRoute() {
   lyRoute.clearLayers();
   const n = st.nav; if (!n) return;
-  L.polyline(n.path, { pane: 'routes', color: '#fff', weight: 10, opacity: .9, interactive: false }).addTo(lyRoute);
-  L.polyline(n.path, { pane: 'routes', color: '#ff6a2b', weight: 5.5, opacity: 1, interactive: false }).addTo(lyRoute);
+  const i = Math.max(1, Math.min(n.i, n.path.length - 1));
+  const done = n.path.slice(0, i), todo = n.path.slice(i - 1);
+  if (done.length > 1) L.polyline(done, { pane: 'routes', color: '#7d879c', weight: 4, opacity: .75, dashArray: '1 8', lineCap: 'round', interactive: false }).addTo(lyRoute);
+  L.polyline(todo, { pane: 'routes', color: '#fff', weight: 10, opacity: .9, interactive: false }).addTo(lyRoute);
+  L.polyline(todo, { pane: 'routes', color: '#ff6a2b', weight: 5.5, opacity: 1, interactive: false }).addTo(lyRoute);
   n.path.forEach((p, k) => {
-    if (k === 0 && n.path.length > 2) return;
-    const cls = k === n.path.length - 1 ? 'end' : k === n.i ? 'next' : '';
-    if (!cls && k < n.i) return;
+    if (k < i) return;
+    const cls = k === n.path.length - 1 ? 'end' : k === i ? 'next' : '';
     const sz = cls === 'end' ? 26 : cls === 'next' ? 24 : 16;
     L.marker(p, { pane: 'routes', interactive: false, keyboard: false, icon: L.divIcon({ className: '', html: `<div class="wpm ${cls}"></div>`, iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2] }) }).addTo(lyRoute);
   });
@@ -194,17 +212,41 @@ function scaleBar() {
   $('#scale span').textContent = v < .1 ? Math.round(v * NM) + ' m' : String(v).replace('.', ',') + ' nm';
 }
 
-/* ---------- følg båten ---------- */
-let panning = false;
+/* ---------- følg båten og auto-zoom ---------- */
+let panning = false, progUntil = 0, azCand = null;
+const prog = () => { progUntil = Date.now() + 1500; };      // zoom som appen gjør selv, ikke brukeren
 map.on('dragstart', () => { if (st.follow) { st.follow = false; save(); followUi(); } });
-map.on('zoomstart', () => { panning = true; }); map.on('zoomend', () => { panning = false; });
+map.on('zoomstart', () => {
+  panning = true;
+  if (Date.now() > progUntil && started && st.follow && st.autoZoom && fix) {
+    st.autoZoom = false; save(); zoomUi(); azCand = null;
+    toast('Auto-zoom er av fordi du zoomet selv. Trykk AUTO for å slå den på igjen.', 5000);
+  }
+});
 function followUi() {
   $('#bFollow').classList.toggle('on', st.follow);
   $('#bRefollow').hidden = st.follow || !fix || !$('#card').hidden;
 }
-function followTo(anim = true) {
+function zoomUi() { const b = $('#bAuto'); b.classList.toggle('on', !!st.autoZoom); b.setAttribute('aria-pressed', String(!!st.autoZoom)); }
+/* zoom etter fart: havn og elv 16, sakte 15, planing 14, marsjfart 13 (ca. 4 nm foran båten) */
+const azTarget = v => v < 4 ? 16 : v < 11 ? 15 : v < 21 ? 14 : 13;
+function azCap() {                                            // uten nett: ikke dypere enn kartene som er lastet ned
+  if (navigator.onLine) return 17;
+  const b = PACKS.mandal.parts[0][0], p = fix && fix.p;
+  return p && st.packs.mandal && p[0] > b[0] && p[0] < b[2] && p[1] > b[1] && p[1] < b[3] ? 16 : 14;
+}
+const azWant = () => Math.min(azTarget(fix.sog), azCap());
+function autoZoom() {                                         // nytt nivå først når farten har holdt seg i 8 sekunder
+  if (!st.autoZoom || !st.follow || !fix || st.mob || panning) { azCand = null; return null; }
+  const want = azWant(), now = Date.now();
+  if (want === map.getZoom()) { azCand = null; return null; }
+  if (!azCand || azCand.z !== want) { azCand = { z: want, t: now }; return null; }
+  if (now - azCand.t < 8000) return null;
+  azCand = null; return want;
+}
+function followTo(anim = true, zz = null) {
   if (!fix || !st.follow || panning) return;
-  const z = map.getZoom(), s = map.getSize();
+  const z = zz != null ? zz : map.getZoom(), s = map.getSize();
   const top = 64, bot = $('#inst').offsetHeight + 16, visH = Math.max(100, s.y - top - bot);
   let bx = s.x / 2, by = top + visH / 2;
   const side = !$('#sheet').hidden && matchMedia('(orientation:landscape)').matches ? Math.min(472, s.x) : 0;
@@ -214,7 +256,15 @@ function followTo(anim = true) {
     bx -= Math.sin(rad(fix.cog)) * r; by += Math.cos(rad(fix.cog)) * r;
   }
   const c = map.unproject(map.project(fix.p, z).add([s.x / 2 - bx, s.y / 2 - by]), z);
-  map.panTo(c, { animate: anim, duration: .9, easeLinearity: 1, noMoveStart: true });
+  if (z !== map.getZoom()) { prog(); map.setView(c, z, { animate: anim }); }
+  else map.panTo(c, { animate: anim, duration: .9, easeLinearity: 1, noMoveStart: true });
+}
+function refollow() {
+  st.follow = true; save(); followUi(); azCand = null;
+  if (!fix) { toast('Venter på GPS-posisjon'); return; }
+  let z = map.getZoom();
+  if (st.autoZoom) z = azWant(); else if (z < 12) z = 14;
+  followTo(true, z);
 }
 
 /* ---------- posisjon ---------- */
@@ -222,9 +272,14 @@ function onPos(pos) {
   const c = pos.coords, p = [c.latitude, c.longitude], t = pos.timestamp || Date.now();
   let sog = c.speed != null && c.speed >= 0 ? c.speed * KN : null;
   let cog = c.heading != null && !isNaN(c.heading) && c.heading >= 0 ? c.heading : null;
+  if (sog != null && sog > 70) sog = null;                    // over 70 kn er ikke ekte for denne båten
   if (prev) {
     const dt = (t - prev.t) / 1000, d = dist(prev.p, p);
-    if (dt > .4) { if (sog == null) sog = d / dt * KN; if (cog == null && d > 4) cog = brg(prev.p, p); }
+    if (dt > .4) {
+      const v = d / dt * KN;
+      if (sog == null && v > 70) { sogS = cogS = null; }       // hopp i posisjonen, f.eks. etter GPS-brudd
+      else { if (sog == null) sog = v; if (cog == null && d > 4) cog = brg(prev.p, p); }
+    }
   }
   if (sog != null) sogS = sogS == null ? sog : sogS + .4 * (sog - sogS);
   if (cog != null) cogS = cogS == null ? cog : (cogS + .5 * angd(cog, cogS) + 360) % 360;
@@ -238,8 +293,9 @@ function onPos(pos) {
   advance();
   checkAnchor();
   drawBoat();
-  followTo();
+  followTo(true, autoZoom());
   render();
+  nightHint();
   if (wx == null || Date.now() - wx.t > 30 * 60e3 || dist(wx.p, p) > 10e3) loadWx();
 }
 function addTrack() {
@@ -271,6 +327,11 @@ function drawBoat() {
   const tgt = target();
   if (tgt) L.polyline([fix.p, tgt.p], { color: tgt.kind === 'mob' ? '#f0384d' : '#ff6a2b', weight: 3, dashArray: '4 8', opacity: .95, interactive: false }).addTo(lyVec);
 }
+let nightHinted = false;
+function nightHint() {
+  if (nightHinted || st.mode !== 'auto' || !fix || fix.sog < 3 || demo || !isDark()) return;
+  nightHinted = true; toast('Det er mørkt. Trykk på lys-knappen til månen vises, så får du rødt nattlys.', 7000);
+}
 
 function startGps() {
   if (!('geolocation' in navigator)) { gpsErr = 'Denne enheten har ikke GPS i nettleseren'; render(); return; }
@@ -283,6 +344,7 @@ function stopGps() { if (watchId != null) navigator.geolocation.clearWatch(watch
 
 /* ---------- demo: kjører ruta til Ny-Hellesund ---------- */
 function startDemo() {
+  if (!R) return;
   stopGps(); stopDemo(true);
   const d = R.dest.find(x => x.id === 'nyh'), path = d.path;
   const cum = [0]; for (let k = 1; k < path.length; k++) cum.push(cum[k - 1] + dist(path[k - 1], path[k]));
@@ -333,11 +395,11 @@ function startNav(name, path, id, quiet) {
   const from = fix ? fix.p : null;
   const nl = from ? nearestLeg(path, from) : { i: 1, d: 0 };
   st.nav = { id, name, path, i: nl.i, len: pathLen(path), fresh: !from };
-  notice = null; save(); drawRoute(); closeCard(); render();
+  notice = null; save(); drawRoute(); closeCard(); render(); clock();
   if (!quiet) toast(`Navigerer til ${name}`);
   if (from && nl.d > 900) say(`Du er ${fmtDist(nl.d)} fra ruta. Følg sjøkartet inn til den.`);
 }
-function stopNav(quiet) { st.nav = null; save(); drawRoute(); lyVec.clearLayers(); drawBoat(); render(); if (!quiet) toast('Navigering avsluttet'); }
+function stopNav(quiet) { st.nav = null; save(); drawRoute(); lyVec.clearLayers(); drawBoat(); render(); clock(); if (!quiet) toast('Navigering avsluttet'); }
 function reverseNav() { if (!st.nav) return; const n = st.nav; startNav(n.name.startsWith('Tilbake: ') ? n.name.slice(9) : 'Tilbake: ' + n.name, n.path.slice().reverse(), n.id + '-r'); }
 function advance() {
   const n = st.nav; if (!n || !fix) return;
@@ -386,8 +448,17 @@ function homeRoute() {
   return { path, d: best.d, direct: false };
 }
 function startHome() {
+  if (!R) { toast('Rutene er ikke lastet ennå'); return; }
   const hr = homeRoute(); startNav('Hjem til Mandal', hr.path, 'home');
   if (hr.d > 900) say('Første strekk er en rett linje inn til kjent rute. Sjekk sjøkartet.');
+}
+/* hvor langt og lenge hjem, og når du senest bør dra for å være i havn før solnedgang */
+function homeInfo() {
+  if (!R || !fix) return null;
+  const dHome = dist(fix.p, homeP());
+  if (dHome < 400) return { dHome };
+  const len = pathLen(homeRoute().path), ms = len / NM / st.cruise * 3600e3, s = sunNow();
+  return { dHome, len, ms, set: s.set, latest: s.set ? s.set.getTime() - ms - 15 * 60e3 : null };
 }
 const speedFor = () => fix && fix.sog > 3 ? fix.sog : st.cruise;
 function steer(btw) {
@@ -422,9 +493,11 @@ function mobUp() {
 function commitMob() {
   const m = mobPend; mobPend = null;
   $('#bMob').classList.remove('holding'); $('#bMob').style.setProperty('--p', 0);
-  st.mob = { p: m.p, t: m.t }; save();
+  if (locked) setLock(false, true);
+  st.mob = { p: m.p, t: m.t }; save(); flush();
   beep(1000, .25, .6); setTimeout(() => beep(1000, .25, .6), 350);
-  drawMob(); drawBoat(); render();
+  closeCard(); closeSheet();
+  drawMob(); drawBoat(); render(); clock();
   if (st.mob.p && fix) { st.follow = false; followUi(); map.fitBounds(L.latLngBounds([fix.p, st.mob.p]).pad(.6), { maxZoom: 16 }); }
 }
 function drawMob() {
@@ -462,10 +535,11 @@ function checkAnchor() {
 function unlockAudio() {
   try {
     ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-    if (ac.state === 'suspended') ac.resume();
+    resumeAudio();
     const o = ac.createOscillator(), g = ac.createGain(); g.gain.value = 0.0001; o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + .05);
   } catch (e) { }
 }
+function resumeAudio() { if (ac && ac.state === 'suspended') { const r = ac.resume(); if (r && r.catch) r.catch(() => { }); } }
 function beep(f = 880, d = .18, v = .5) {
   if (!ac) return;
   try {
@@ -489,14 +563,24 @@ function stopAlarm() {
 }
 
 /* ---------- skjerm våken ---------- */
+let wakeTry = 0;
 async function wake() {
-  if (!('wakeLock' in navigator)) { chips(); return; }
+  wakeTry = Date.now();
+  if (!('wakeLock' in navigator) || wl) { chips(); return; }
   try { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; chips(); }); } catch (e) { wl = null; }
   chips();
 }
+/* lyd og skjermlås krever et trykk på iPad: hent dem ved første berøring hvis appen startet av seg selv */
+function gesture() {
+  if (!ac || ac.state !== 'running') unlockAudio();
+  if (started && !wl && Date.now() - wakeTry > 4000) wake();
+}
+['pointerdown', 'touchend', 'keydown'].forEach(ev => document.addEventListener(ev, gesture, { capture: true, passive: true }));
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && started) { wake(); if (ac && ac.state === 'suspended') ac.resume(); }
+  if (document.visibilityState === 'hidden') { flush(); return; }
+  if (started) { wake(); resumeAudio(); }
 });
+window.addEventListener('pagehide', flush);
 
 /* ---------- vær fra MET ---------- */
 let wxBusy = false;
@@ -529,6 +613,7 @@ const lvl = (v, ok, max) => v == null ? '' : v <= ok ? 'var(--go)' : v < max ? '
 function wxNow() { if (!wx || !wx.rows.length) return null; const now = Date.now(); let r = wx.rows[0]; for (const x of wx.rows) if (new Date(x.t) <= now) r = x; return r; }
 
 /* ---------- visning ---------- */
+/* GPS-merket vises alltid; de andre bare når noe er galt */
 function chips() {
   const g = $('#cGps'), age = fix ? (Date.now() - fix.t) / 1000 : null;
   let cls = '', txt = 'Venter på GPS';
@@ -538,10 +623,8 @@ function chips() {
   else if (fix) { cls = fix.acc < 20 ? 'ok' : fix.acc < 100 ? 'warn' : 'bad'; txt = `GPS ±${Math.round(fix.acc)} m`; }
   else if (gpsErr) { cls = 'warn'; txt = gpsErr; }
   g.className = 'chip ' + cls; g.lastElementChild.textContent = txt;
-  const n = $('#cNet'), on = navigator.onLine;
-  n.className = 'chip ' + (on ? 'ok' : 'warn'); n.lastElementChild.textContent = on ? 'Nett' : 'Uten nett';
-  const w = $('#cWake');
-  w.className = 'chip ' + (wl ? 'ok' : 'warn'); w.lastElementChild.textContent = wl ? 'Skjerm våken' : 'Skjermlås';
+  $('#cNet').hidden = navigator.onLine;
+  $('#cWake').hidden = !started || !!wl;
   if (st.anchor && fix && age > 60 && !demo && !(st.anchor.gpsSnooze > Date.now())) alarm('Mistet GPS', 'Ankervakta får ikke posisjon. Sjekk iPad-en og båten.', 'gps');
 }
 function clock() {
@@ -554,6 +637,22 @@ function clock() {
   else if (s.dusk && now < s.dusk) { txt = `Skumring til ${hhmm(s.dusk)}`; soon = true; }
   else txt = `Mørkt · sola opp ${hhmm(s.tom.rise || s.rise)}`;
   const el = $('#sun'); el.textContent = txt; el.classList.toggle('soon', soon);
+  /* «dra hjem senest»: når du er ute og sola er oppe, og ikke allerede på vei hjem */
+  const hl = $('#homeLn');
+  const hi = started && !st.mob && !(st.nav && st.nav.id === 'home') ? homeInfo() : null;
+  if (hi && hi.latest && hi.dHome > 1000 && now < s.set) {
+    const left = hi.latest - now;
+    hl.textContent = left > 0 ? `Dra hjem senest ${hhmm(hi.latest)}` : 'Dra hjem nå for å rekke lyset';
+    hl.className = left < 0 ? 'late' : left < 30 * 60e3 ? 'soon' : '';
+    hl.hidden = false;
+    const day = now.toDateString();
+    if (st.remind && left < 10 * 60e3 && st.remindDay !== day && !notice) {
+      st.remindDay = day; save();
+      notice = { kind: 'home', set: s.set.getTime(), ms: hi.ms, until: Date.now() + 20 * 60e3 };
+      beep(880, .15, .35); setTimeout(() => beep(1175, .22, .35), 230);
+      render();
+    }
+  } else hl.hidden = true;
 }
 function cell(l, v, unit, s, cls = '', act = '') {
   return `<div class="cell ${cls}${act ? ' tap' : ''}"${act ? ` data-act="${act}"` : ''}><div class="l">${l}</div><div class="v">${v}${unit ? `<small>${unit}</small>` : ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
@@ -561,35 +660,50 @@ function cell(l, v, unit, s, cls = '', act = '') {
 function render() {
   chips();
   const h = [];
-  const sog = fix ? dec(fix.sog, 1) : '–', cog = fix && fix.cog != null ? d3(fix.cog) : '–';
-  h.push(cell('Fart', sog, 'kn', fix ? (fix.sog < .8 ? 'ligger stille' : `${Math.round(fix.sog / KN * 3.6)} km/t`) : 'venter på GPS'));
-  h.push(cell('Kurs', cog, '', fix && fix.cog != null ? 'over grunn (GPS)' : 'trenger fart'));
+  let progress = null;
+  const moving = fix && fix.cog != null;
+  h.push(cell('Fart', fix ? dec(fix.sog, 1) : '–', 'kn', fix ? (fix.sog < .8 ? 'ligger stille' : `${Math.round(fix.sog / KN * 3.6)} km/t`) : 'venter på GPS'));
+  h.push(cell('Kurs', moving ? d3(fix.cog) : '–', moving ? c16(fix.cog) : '', moving ? 'over grunn' : 'trenger fart'));
   const m = st.mob && st.mob.p && fix ? st.mob : null;
   if (m) {
     const d = dist(fix.p, m.p), b = brg(fix.p, m.p), sv = steer(b);
     h.push(steerCell(sv, 'Til MOB'));
     const [v, u] = nmParts(d);
-    h.push(cell('Mann over bord', v, u, `${d3(b)} · merket for ${dur(Date.now() - m.t).replace(/^0 min$/, 'under 1 min')} siden`, 'mobc wide'));
+    h.push(cell('Mann over bord', v, u, `${d3(b)} · merket for ${dur(Date.now() - m.t).replace('<1 min', 'under 1 min')} siden`, 'mobc wide'));
   } else if (st.nav && fix) {
     const ni = navInfo(), sv = steer(ni.btw);
     if (Math.abs(ni.xte) > 40 && !sv.abs) sv.small = `${Math.round(Math.abs(ni.xte))} m ${ni.xte > 0 ? 'styrbord' : 'babord'} for ruta`;
     h.push(steerCell(sv, ni.last ? 'Styr mot målet' : 'Styr mot neste punkt'));
-    const [v1, u1] = nmParts(ni.dtw), spd = speedFor();
+    const spd = speedFor(), [v1, u1] = nmParts(ni.dtw);
     h.push(cell(ni.last ? 'Til målet' : 'Neste punkt', v1, u1, `${d3(ni.btw)} · ${dur(ni.dtw / NM / spd * 3600e3)}`));
-    const [v2, u2] = nmParts(ni.dtg), ms = ni.dtg / NM / spd * 3600e3;
-    h.push(cell('Mål · ' + esc(st.nav.name), v2, u2, fix.sog > 3 ? `ETA ${hhmm(Date.now() + ms)} · ${dur(ms)}` : `${dur(ms)} ved ${st.cruise} kn`, '', 'nav'));
+    const [v2, u2] = nmParts(ni.dtg), ms = ni.dtg / NM / spd * 3600e3, eta = Date.now() + ms, sun = sunNow();
+    const late = !!sun.set && sun.now < sun.set && eta > sun.set.getTime();
+    const sub = fix.sog > 3 ? `ETA ${hhmm(eta)} · ${late ? 'i mørket' : dur(ms)}` : late ? `${dur(ms)} · framme i mørket` : `${dur(ms)} ved ${st.cruise} kn`;
+    h.push(cell('Mål · ' + esc(st.nav.name), v2, u2, sub, late ? 'late' : '', 'nav'));
+    progress = Math.max(0, Math.min(1, 1 - ni.dtg / (st.nav.len || 1)));
   } else {
-    const p = fix ? fix.p : null, pp = p ? fmtPos(p) : null;
-    h.push(`<div class="cell wide tap" data-act="pos"><div class="l">Posisjon</div><div class="v pos">${pp ? pp[0] + '<br>' + pp[1] : '–'}</div></div>`);
+    h.push(homeCell());
     const w = wxNow();
     h.push(w ? cell('Vær her', Math.round(w.ws), 'm/s', `${w.hs != null ? 'fra ' + DIRK[dirIx(w.wd)] + ' · ' + dec(w.hs, 1) + ' m sjø' : 'fra ' + DIRS[dirIx(w.wd)]}`, '', 'wx')
       : cell('Vær her', '–', '', navigator.onLine ? 'henter fra MET…' : 'trenger nett', '', 'wx'));
-    const tr = tripStats();
-    h.push(cell('Turlogg', tr.nm < 10 ? dec(tr.nm, 1) : String(Math.round(tr.nm)), 'nm', tr.move ? `${dur(tr.move)} underveis` : 'ingen tur ennå', '', 'log'));
+    const pp = fix ? fmtPos(fix.p) : null;
+    h.push(`<div class="cell tap" data-act="pos"><div class="l">Posisjon</div><div class="v pos">${pp ? pp[0] + '<br>' + pp[1] : '–'}</div></div>`);
   }
-  $('#inst').innerHTML = h.join('');
-  $('#inst').dataset.n = h.length;
+  if (progress != null) h.push(`<div class="prog" aria-hidden="true"><i style="width:${(progress * 100).toFixed(1)}%"></i></div>`);
+  const inst = $('#inst');
+  inst.innerHTML = h.join('');
+  if (inst._down) { const t = inst.querySelector(`[data-act="${inst._down.act}"]`); if (t) t.classList.add('down'); }
   banner(); followUi(); liveSheet();
+}
+const HOMESVG = '<svg viewBox="0 0 24 24"><path d="M12 3 2 11h3v9h5v-6h4v6h5v-9h3z"/></svg>';
+const GOSVG = '<svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>';
+/* Hjem-feltet: ett trykk gir rute hjem. Ligger båten hjemme, foreslås et turmål i stedet. */
+function homeCell() {
+  const hi = homeInfo();
+  if (!hi) return cell('Hjem til Mandal', '–', '', R ? 'venter på GPS' : 'laster ruter…', 'wide');
+  if (hi.dHome < 400) return `<div class="cell wide homec tap" data-act="nav"><div class="hic">${GOSVG}</div><div class="t"><div class="l">Hvor skal vi?</div><b>Velg tur</b><span>${R.dest.length} turmål fra Båtplan</span></div></div>`;
+  const [v, u] = nmParts(hi.len);
+  return `<div class="cell wide homec tap" data-act="home"><div class="hic">${HOMESVG}</div><div class="t"><div class="l">Hjem til Mandal</div><div class="v">${v}<small>${u}</small></div><div class="s">${dur(hi.ms)} · trykk for rute</div></div></div>`;
 }
 function steerCell(sv, label) {
   return `<div class="cell wide steer${sv.ok ? ' ok' : ''}"><div class="arr"><svg viewBox="0 0 24 24" style="transform:rotate(${sv.rot}deg)"><path d="M12 2 20 20 12 15.5 4 20z"/></svg></div><div class="t"><div class="l">${label}</div><b>${sv.big}</b><span>${sv.small}</span></div></div>`;
@@ -607,7 +721,10 @@ function banner() {
     cls = out ? 'alarmb' : '';
     html = `<div class="bt"><b>Ankervakt ${out ? '– utenfor sirkelen!' : 'på'}</b><span>${a.now != null ? Math.round(a.now) + ' m fra ankeret' : 'venter på posisjon'} · grense ${a.r} m · mest ${Math.round(a.max || 0)} m</span></div><button type="button" data-act="anchortab">Juster</button><button type="button" data-act="anchorstop">Stopp</button>`;
   } else if (notice && notice.until > Date.now()) {
-    html = `<div class="bt"><b>Framme: ${esc(notice.name)}</b><span>God tur i land! Ruta hjem ligger klar når du skal videre.</span></div><button type="button" data-act="backroute">Rute tilbake</button><button type="button" data-act="noticeoff">OK</button>`;
+    if (notice.kind === 'home') html = `<div class="bt"><b>Snart tid for å dra hjem</b><span>Sola går ned ${hhmm(notice.set)}. Hjem tar ca. ${dur(notice.ms)} ved ${st.cruise} kn.</span></div><button class="pri" type="button" data-act="home">Naviger hjem</button><button type="button" data-act="noticeoff">OK</button>`;
+    else html = `<div class="bt"><b>Framme: ${esc(notice.name)}</b><span>God tur i land! Ruta tilbake ligger klar når du skal videre.</span></div><button type="button" data-act="backroute">Rute tilbake</button><button type="button" data-act="noticeoff">OK</button>`;
+  } else if (updReady) {
+    html = '<div class="bt"><b>Ny versjon av kartplotteren</b><span>Ruta, sporet og innstillingene tas vare på.</span></div><button class="pri" type="button" data-act="reload">Oppdater nå</button><button type="button" data-act="updlater">Senere</button>';
   }
   b.hidden = !html; b.className = cls; if (html !== bannerHtml) { b.innerHTML = html; bannerHtml = html; }
 }
@@ -622,33 +739,123 @@ function tripStats() {
   return { nm: m / NM, move, max, start: track.length ? track[0][2] * 1000 : null, avg: move ? m / NM / (move / 3600e3) : 0 };
 }
 
-/* ---------- kort: trykk i kartet ---------- */
-function closeCard() { $('#card').hidden = true; lyPin.clearLayers(); pin = null; followUi(); }
+/* ---------- kort nederst (punkt i kartet, turmål, tilbud om kart) ---------- */
+let cardT = 0;
+function showCard(html) {
+  const c = $('#card'); c.innerHTML = html; c.hidden = false; followUi();
+  clearTimeout(cardT); cardT = setTimeout(closeCard, 45e3);          // forsvinner av seg selv etter 45 s
+}
+$('#card').addEventListener('pointerdown', () => { clearTimeout(cardT); cardT = setTimeout(closeCard, 45e3); });
+function closeCard() { clearTimeout(cardT); $('#card').hidden = true; lyPin.clearLayers(); pin = null; followUi(); }
 function pinCard(ll, title, sub) {
   pin = [ll.lat, ll.lng];
   lyPin.clearLayers();
   if (!title) L.marker(pin, { interactive: false, icon: L.divIcon({ className: '', html: '<div class="pinm"></div>', iconSize: [30, 30], iconAnchor: [15, 30] }) }).addTo(lyPin);
   const from = fix ? fix.p : st.last || homeP(), d = dist(from, pin), b = brg(from, pin), spd = speedFor();
   const pp = fmtPos(pin);
-  $('#card').innerHTML = `<button class="x" type="button" data-act="close" aria-label="Lukk">×</button>
+  showCard(`<button class="x" type="button" data-act="close" aria-label="Lukk">×</button>
     <h3>${esc(title || 'Valgt punkt')}</h3><div class="k">${esc(sub || pp.join('  '))}</div>
     <div class="big3"><div><span>Avstand</span><b>${fmtDist(d)}</b></div><div><span>Kurs dit</span><b>${d3(b)}</b></div><div><span>Tid</span><b>${dur(d / NM / spd * 3600e3)}</b></div></div>
     <p>${fix ? 'Fra der båten er nå' : 'Fra hjemmehavna (ingen GPS ennå)'}, rett linje, ved ${dec(spd, 0)} kn.</p>
     <p class="warn">«Naviger hit» lager en rett linje. Sjekk sjøkartet for grunner, skjær og land underveis.</p>
-    <div class="row"><button class="btn" type="button" data-act="gohere">Naviger hit</button><button class="btn sec" type="button" data-act="sharepin">Del posisjon</button></div>`;
-  $('#card').hidden = false; followUi();
+    <div class="row"><button class="btn" type="button" data-act="gohere">Naviger hit</button><button class="btn sec" type="button" data-act="sharepin">Del posisjon</button></div>`);
 }
 function destCard(d) {
   pin = null; lyPin.clearLayers();
   const spd = st.cruise;
-  $('#card').innerHTML = `<button class="x" type="button" data-act="close" aria-label="Lukk">×</button>
+  showCard(`<button class="x" type="button" data-act="close" aria-label="Lukk">×</button>
     <h3>${esc(d.n)}</h3><div class="k">${esc(d.kind)} · ${esc(d.dir)} fra Mandal</div>
     <div class="big3"><div><span>Rute</span><b>${dec(d.nm, 1)} nm</b></div><div><span>Tid</span><b>${dur(d.nm / spd * 3600e3)}</b></div><div><span>Fart</span><b>${spd} kn</b></div></div>
     <p>${esc(d.txt)}</p>
-    <div class="row"><button class="btn" type="button" data-act="dest" data-id="${esc(d.id)}">Naviger hit langs ruta</button></div>`;
-  $('#card').hidden = false; followUi();
+    <div class="row"><button class="btn" type="button" data-act="dest" data-id="${esc(d.id)}">Naviger hit langs ruta</button></div>`);
 }
-map.on('click', e => { if (!$('#sheet').hidden) { closeSheet(); return; } pinCard(e.latlng); });
+/* første gang: tilby å laste ned kart, så det virker der det ikke er dekning */
+function offerOffline() {
+  if (demo || dl || !navigator.onLine || Object.keys(st.packs).length || st.offAsk > Date.now() - 7 * 864e5) return;
+  if (!$('#card').hidden || !$('#sheet').hidden || st.nav || st.mob || st.anchor || locked) return;
+  pin = null; lyPin.clearLayers();
+  showCard(`<button class="x" type="button" data-act="offno" aria-label="Lukk">×</button>
+    <h3>Last ned sjøkart før turen</h3><div class="k">Da virker kartet også der det ikke er dekning</div>
+    <p>Mandal og nærområdet, detaljert helt inn til bryggene: ca. ${Math.round(estMB(packList('mandal')))} MB. Gjør det gjerne på wifi. Du kan bruke kartet mens det lastes ned.</p>
+    <div class="row"><button class="btn" type="button" data-act="offyes">Last ned nå</button><button class="btn sec" type="button" data-act="offno">Senere</button></div>`);
+}
+
+/* ---------- hold fingeren på kartet: avstand, kurs og tid dit ---------- */
+const mapEl = map.getContainer(), press = $('#press');
+const lp = { id: null, x: 0, y: 0, t0: 0, raf: 0, at: 0, fired: false };
+function lpCancel() { cancelAnimationFrame(lp.raf); lp.id = null; press.classList.remove('on'); press.style.setProperty('--p', 0); }
+mapEl.addEventListener('pointerdown', e => {
+  lp.fired = false;
+  if (lp.id != null) { lpCancel(); return; }                             // to fingre: zoom, ikke punkt
+  if ((e.pointerType === 'mouse' && e.button !== 0) || locked) return;
+  if (e.target.closest('.leaflet-marker-icon,.leaflet-control')) return;
+  lp.id = e.pointerId; lp.x = e.clientX; lp.y = e.clientY; lp.t0 = performance.now();
+  press.style.left = e.clientX + 'px'; press.style.top = e.clientY + 'px';
+  const step = () => {
+    if (lp.id == null) return;
+    const ms = performance.now() - lp.t0;
+    if (ms > 150) { press.classList.add('on'); press.style.setProperty('--p', Math.min(1, (ms - 150) / 450)); }
+    if (ms >= 600) { lpFire(); return; }
+    lp.raf = requestAnimationFrame(step);
+  };
+  lp.raf = requestAnimationFrame(step);
+});
+mapEl.addEventListener('pointermove', e => { if (e.pointerId === lp.id && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) lpCancel(); });
+['pointerup', 'pointercancel'].forEach(ev => mapEl.addEventListener(ev, e => { if (e.pointerId === lp.id) lpCancel(); }));
+function lpFire() {
+  const r = mapEl.getBoundingClientRect(), ll = map.containerPointToLatLng([lp.x - r.left, lp.y - r.top]);
+  lpCancel(); lp.at = Date.now(); lp.fired = true;
+  if (!$('#sheet').hidden) closeSheet();
+  pinCard(ll); beep(1320, .04, .12);
+}
+map.on('contextmenu', e => {                                            // høyreklikk på PC, langt trykk på Android
+  if (locked) return;
+  if (lp.id != null) { lpFire(); return; }
+  if (Date.now() - lp.at > 1500) pinCard(e.latlng);
+});
+let tapHints = 0;
+map.on('click', () => {
+  if (lp.fired) { lp.fired = false; return; }                            // slippet etter et langt trykk
+  if (!$('#sheet').hidden) { closeSheet(); return; }
+  if (!$('#card').hidden) { closeCard(); return; }
+  if (tapHints++ < 2) toast('Hold fingeren på kartet for å se avstand og kurs dit');
+});
+
+/* ---------- lås mot sjøsprøyt og regn ---------- */
+const SH_OPEN = 'M8 11V8a4 4 0 0 1 7.7-1.6', SH_SHUT = 'M8 11V8a4 4 0 0 1 8 0v3';
+const bLock = $('#bLock');
+function setLock(on, quiet) {
+  locked = on; document.body.classList.toggle('locked', on);
+  $('#cLock').hidden = !on; bLock.classList.toggle('on', on);
+  bLock.querySelector('.shackle').setAttribute('d', on ? SH_SHUT : SH_OPEN);
+  bLock.setAttribute('aria-label', on ? 'Låst. Hold inne i ett sekund for å låse opp.' : 'Lås skjermen for berøring');
+  if (on) {
+    lpCancel(); closeCard(); if (!$('#sheet').hidden) closeSheet();
+    if (fix && !st.follow) refollow();
+    if (!quiet) toast('Låst mot sjøsprøyt. MOB virker fortsatt. Hold hengelåsen inne for å låse opp.', 5000);
+  } else if (!quiet) toast('Låst opp');
+}
+let lkHold = null, lkDone = 0;
+function lkEnd(msg) {
+  if (!lkHold) return;
+  cancelAnimationFrame(lkHold.raf); lkHold = null; bLock.classList.remove('holding'); bLock.style.setProperty('--p', 0);
+  if (msg) toast(msg);
+}
+bLock.addEventListener('pointerdown', e => {
+  if (!locked) return;
+  e.preventDefault(); lkHold = { t0: performance.now() }; bLock.classList.add('holding');
+  const step = () => {
+    if (!lkHold) return;
+    const k = Math.min(1, (performance.now() - lkHold.t0) / 1000); bLock.style.setProperty('--p', k);
+    if (k >= 1) { lkEnd(); lkDone = Date.now(); setLock(false); return; }
+    lkHold.raf = requestAnimationFrame(step);
+  };
+  step();
+});
+bLock.addEventListener('pointerup', () => lkEnd('Hold hengelåsen inne i ett sekund for å låse opp'));
+['pointerleave', 'pointercancel'].forEach(ev => bLock.addEventListener(ev, () => lkEnd()));
+bLock.addEventListener('click', () => { if (!locked && Date.now() - lkDone > 800) setLock(true); });
+bLock.addEventListener('contextmenu', e => e.preventDefault());
 
 /* ---------- meny ---------- */
 function openSheet(t) {
@@ -671,7 +878,6 @@ function liveSheet() {
   if (tab === 'nav' && st.nav) { const e = $('#navLeft'), ni = navInfo(); if (e && ni) e.textContent = `${fmtDist(ni.dtg)} igjen · punkt ${st.nav.i} av ${st.nav.path.length - 1}`; }
   if (tab === 'anchor' && !st.anchor) { const b = $('#anSet'); if (b) b.disabled = !fix; }
 }
-const DIRSVG = '<svg viewBox="0 0 24 24"><path d="M12 3 2 11h3v9h5v-6h4v6h5v-9h3z"/></svg>';
 function sNav() {
   let h = '';
   if (st.nav) {
@@ -680,7 +886,7 @@ function sNav() {
       <div class="row"><button class="btn small sec" type="button" data-act="rev">Snu ruta</button><button class="btn small sec" type="button" data-act="showroute">Vis hele ruta</button><button class="btn small red" type="button" data-act="stopnav">Avslutt</button></div></div>`;
   }
   const hr = R ? homeRoute() : null;
-  h += `<h2>Hjem</h2><button class="item" type="button" data-act="home"><span class="dir home">${DIRSVG}</span><span class="tx"><b>Hjem til Mandal</b><span>${hr ? `${fmtDist(pathLen(hr.path))} langs kjent rute · ${dur(pathLen(hr.path) / NM / st.cruise * 3600e3)} ved ${st.cruise} kn` : ''}</span></span><span class="go">Start</span></button>`;
+  h += `<h2>Hjem</h2><button class="item" type="button" data-act="home"><span class="dir home">${HOMESVG}</span><span class="tx"><b>Hjem til Mandal</b><span>${hr ? `${fmtDist(pathLen(hr.path))} langs kjent rute · ${dur(pathLen(hr.path) / NM / st.cruise * 3600e3)} ved ${st.cruise} kn` : ''}</span></span><span class="go">Start</span></button>`;
   if (!R) return h;
   h += '<h2>Turmål fra Båtplan</h2>';
   for (const d of R.dest.slice().sort((a, b) => a.nm - b.nm)) {
@@ -695,7 +901,7 @@ function sNav() {
       h += `<button class="item" type="button" data-act="leg" data-id="${esc(t.id)}:${j}"><span class="dir">${j + 1}</span><span class="tx"><b>${esc(l.fr)} → ${esc(l.to)}</b><span>${dec(l.nm, 1)} nm · ${dur(l.nm / st.cruise * 3600e3)}</span></span><span class="go">Start</span></button>`;
     });
   }
-  h += '<p class="note">Tips: Trykk hvor som helst i kartet for å se avstand, kurs og tid dit. Derfra kan du også velge «Naviger hit».</p>';
+  h += '<p class="note">Tips: Hold fingeren på kartet for å se avstand, kurs og tid til et punkt. Derfra kan du også velge «Naviger hit».</p>';
   return h;
 }
 function sWx() {
@@ -762,7 +968,7 @@ function viewList() {
   return list;
 }
 function sOff() {
-  let h = '<h2>Kart uten nett</h2><p>Kart du har sett på lagres av seg selv. Last ned områdene under hjemme på wifi, så virker kartet også der det ikke er dekning.</p>';
+  let h = '<h2>Kart uten nett</h2><p>Kart du har sett på lagres av seg selv. Last ned områdene under hjemme på wifi, så virker kartet også der det ikke er dekning. Zoomer du inn forbi det som er lastet ned, viser appen et forstørret, grovere kart.</p>';
   if (dl) {
     h += `<div class="pack"><b>Laster ned: ${esc(dl.name)}</b><div class="bar"><i id="dlBar" style="width:${Math.round(dl.done / dl.n * 100)}%"></i></div><span id="dlTxt"></span><button class="btn sec small" type="button" data-act="dlstop">Avbryt</button></div>`;
   }
@@ -788,7 +994,7 @@ async function storageInfo() {
 async function download(list, name, key) {
   if (dl) return;
   if (!navigator.onLine) { toast('Trenger nett for å laste ned kart'); return; }
-  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
+  try { navigator.storage.persist().catch(() => { }); } catch (e) { }
   const cache = await caches.open('tiles'), viaSw = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
   dl = { name, n: list.length, done: 0, fail: 0, bytes: 0, abort: false, t0: Date.now() };
   renderSheet();
@@ -820,23 +1026,36 @@ async function download(list, name, key) {
   else toast('Nedlasting avbrutt. Det som er lastet ned, er tatt vare på.');
   renderSheet();
 }
+const HELP = `<ul class="help">
+  <li><b>Følg båten</b> (siktet): kartet går med båten og ser fremover i fartsretningen. Dra i kartet for å se deg rundt, og trykk «Følg båten» for å komme tilbake.</li>
+  <li><b>AUTO</b> mellom + og −: zoomer ut når det går fort og inn i havna. Zoomer du selv, slås den av til du trykker AUTO igjen.</li>
+  <li><b>Hold fingeren på kartet</b> for avstand, kurs og tid til et punkt, og for «Naviger hit».</li>
+  <li><b>Hjem-feltet</b> nederst: trykk for å navigere hjem langs kjent rute. Øverst til høyre står når du senest bør dra for å være i havn før solnedgang.</li>
+  <li><b>Hengelåsen</b> låser kart og knapper mot sjøsprøyt og regn. MOB virker fortsatt. Hold hengelåsen inne i ett sekund for å låse opp.</li>
+  <li><b>MOB:</b> hold inne den røde knappen i ett sekund. Posisjonen lagres i det du trykker.</li>
+  <li><b>Lys-knappen:</b> A betyr automatisk dag og skumring etter sola. Trykk til månen vises for rødt nattlys.</li>
+</ul>`;
 function sSet() {
   const seg = (act, cur, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" class="${String(cur) === String(v) ? 'on' : ''}" data-act="${act}" data-id="${v}">${l}</button>`).join('')}</div>`;
   const tog = (id, on, b, s) => `<div class="tog"><div><b>${b}</b><span>${s}</span></div><button type="button" class="sw${on ? ' on' : ''}" data-act="tog" data-id="${id}" role="switch" aria-checked="${on}" aria-label="${b}"></button></div>`;
   return `<h2>Lys</h2>${seg('mode', st.mode, [['auto', 'Auto'], ['dag', 'Dag'], ['skumring', 'Skumring'], ['natt', 'Natt']])}
-    <p>Auto følger sola. Natt gir rødt lys som bevarer nattsynet; skru også ned lysstyrken på iPad-en.</p>
+    <p>Auto bytter mellom dag og skumring etter sola. Natt gir rødt lys som bevarer nattsynet; slå det på når det er mørkt, og skru ned lysstyrken på iPad-en.</p>
     <h2>Båt</h2><div class="rngv"><span>Marsjfart for ${BOAT.n}</span><b id="crV">${st.cruise} kn</b></div><input class="rng" id="crRange" type="range" min="5" max="40" step="1" value="${st.cruise}">
-    <p>Brukes til tid og ETA når båten ligger stille. Underveis brukes farten fra GPS-en.</p>
+    <p>Brukes til tid og ETA når båten ligger stille, og til «dra hjem senest». Underveis brukes farten fra GPS-en.</p>
     <h2>Fartsvektor</h2>${seg('vec', st.vec, [[0, 'Av'], [3, '3 min'], [6, '6 min'], [10, '10 min']])}
     <p>Linja foran båten viser hvor du er om så mange minutter med samme kurs og fart. Prikkene er hvert minutt.</p>
     <h2>Kart</h2>
+    ${tog('autoZoom', st.autoZoom, 'Auto-zoom etter fart', 'Zoomer ut når det går fort og inn i havna. Slås av når du zoomer selv.')}
     ${tog('ahead', st.ahead, 'Se fremover', 'Båten flyttes bakover på skjermen, så du ser mer av det som kommer')}
     ${tog('led', st.ly.led, 'Farleder', 'Hovedled og biled fra Kystverket (lilla)')}
     ${tog('ferry', st.ly.ferry, 'Ferjerute', 'Kristiansand–Hirtshals (rosa, stiplet)')}
     ${tog('dest', st.ly.dest, 'Turmål', 'Stedene fra Båtplan')}
     ${tog('track', st.ly.track, 'Spor', 'Der båten har gått på denne turen (blå)')}
+    <h2>Varsler</h2>
+    ${tog('remind', st.remind, 'Påminnelse om å dra hjem', 'Pip og melding 10 minutter før du bør dra for å være i havn før solnedgang')}
     <h2>Hjemmehavn</h2><p>${st.home ? 'Lagret på denne iPad-en: ' + fmtPos(st.home).join('  ') + '. Rutene hjem ender her.' : 'Rutene starter og slutter i Mandalselva. Ligg ved brygga hjemme og trykk under, så går rutene helt hjem.'}</p>
     <div class="btnrow"><button class="btn sec" type="button" data-act="sethome"${fix ? '' : ' disabled'}>Sett hjemmehavn der båten er nå</button>${st.home ? '<button class="btn sec" type="button" data-act="clearhome">Fjern</button>' : ''}</div>
+    <h2>Slik virker det</h2>${HELP}
     <h2>Demo</h2><div class="btnrow">${demo ? '<button class="btn sec" type="button" data-act="demostop">Avslutt demo</button>' : '<button class="btn sec" type="button" data-act="demo">Start demo</button>'}</div>
     <h2>Om</h2><p>Båtplan Kartplotter ${VER}. Sjøkart © Kartverket. Vær og bølger © MET Norge. Farleder © Kystverket. Kurs og peilinger er rettvisende (misvisning ved Mandal er rundt 3° øst).</p>
     <p class="note">Et hjelpemiddel, ikke godkjent navigasjonsutstyr. Følg sjøkart, sjømerker og godt sjømannskap. Ha alltid VHF og redningsvester om bord.</p>`;
@@ -864,17 +1083,24 @@ async function exportGpx(tr) {
 let toastT = 0;
 function toast(t, ms = 3200) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), ms); }
 function say(t) { setTimeout(() => toast(t, 6000), 3300); }
-new ResizeObserver(() => { document.documentElement.style.setProperty('--instH', $('#inst').offsetHeight + 'px'); scaleBar(); }).observe($('#inst'));
+const rootStyle = document.documentElement.style;
+new ResizeObserver(() => { rootStyle.setProperty('--instH', $('#inst').offsetHeight + 'px'); scaleBar(); }).observe($('#inst'));
+new ResizeObserver(() => rootStyle.setProperty('--topH', $('#top').offsetHeight + 'px')).observe($('#top'));
 
 /* ---------- knapper ---------- */
-$('#bFollow').onclick = () => { st.follow = !st.follow; save(); followUi(); if (st.follow) { if (!fix) toast('Venter på GPS-posisjon'); else { if (map.getZoom() < 12) map.setZoom(14); followTo(); } } };
-$('#bRefollow').onclick = () => { st.follow = true; save(); followUi(); followTo(); };
+$('#bFollow').onclick = () => { if (st.follow) { st.follow = false; save(); followUi(); } else refollow(); };
+$('#bRefollow').onclick = refollow;
 $('#bZin').onclick = () => map.zoomIn();
 $('#bZout').onclick = () => map.zoomOut();
+$('#bAuto').onclick = () => {
+  st.autoZoom = !st.autoZoom; save(); zoomUi(); azCand = null;
+  if (st.autoZoom && st.follow && fix) followTo(true, azWant());
+  toast(st.autoZoom ? 'Auto-zoom på: zoomer ut når det går fort og inn i havna' : 'Auto-zoom av');
+};
 $('#bLight').onclick = () => {
   const order = ['auto', 'dag', 'skumring', 'natt'], next = order[(order.indexOf(st.mode) + 1) % 4];
   st.mode = next; save(); applyMode(); drawBoat(); if (tab === 'set') renderSheet();
-  toast({ auto: 'Lys: automatisk etter sola', dag: 'Dagmodus: høy kontrast i sollys', skumring: 'Skumringsmodus: dempet skjerm', natt: 'Nattmodus: rødt lys bevarer nattsynet' }[next]);
+  toast({ auto: 'Lys: automatisk dag og skumring etter sola', dag: 'Dagmodus: høy kontrast i sollys', skumring: 'Skumringsmodus: dempet skjerm', natt: 'Nattmodus: rødt lys bevarer nattsynet' }[next]);
 };
 $('#bMenu').onclick = () => { $('#sheet').hidden ? openSheet() : closeSheet(); };
 $('#bClose').onclick = closeSheet;
@@ -888,15 +1114,36 @@ $('#cGps').onclick = () => {
   else if (fix) pinCard(L.latLng(fix.p), 'Her er båten', fmtPos(fix.p).join('  '));
   else toast('Venter på GPS. Under åpen himmel tar det vanligvis under ett minutt.');
 };
-$('#cNet').onclick = () => toast(navigator.onLine ? 'Nett OK. Kart du ser på, lagres for bruk uten nett.' : 'Uten nett: viser lagrede kart. Last ned områder under Meny → Offline-kart.', 5000);
-$('#cWake').onclick = () => { wake(); toast(wl ? 'Skjermen holdes våken mens appen er åpen' : 'Får ikke holde skjermen våken. Sett Innstillinger → Skjerm og lysstyrke → Autolås → Aldri.', 7000); };
+$('#cDemo').onclick = () => stopDemo();
+$('#cNet').onclick = () => toast('Uten nett: viser lagrede kart. Last ned områder under Meny → Offline-kart når du har nett.', 5000);
+$('#cWake').onclick = () => { wake().then(() => toast(wl ? 'Skjermen holdes våken mens appen er åpen' : 'Får ikke holde skjermen våken. Sett Innstillinger → Skjerm og lysstyrke → Autolås → Aldri.', 7000)); };
 window.addEventListener('online', () => { chips(); loadWx(); });
 window.addEventListener('offline', chips);
 document.addEventListener('gesturestart', e => e.preventDefault());
 
-$('#inst').addEventListener('pointerdown', e => { const b = e.target.closest('[data-act]'); if (b) act(b.dataset.act, b.dataset.id); });
+/* Instrumentene og banneret tegnes på nytt hvert sekund. Et trykk teller når fingeren slippes
+   på samme knapp, selv om den er tegnet på nytt imens, og et lite streif med fingeren teller ikke. */
+const zones = [$('#inst'), $('#banner')];
+const unpress = el => { el._down = null; el.querySelectorAll('.down').forEach(x => x.classList.remove('down')); };
+zones.forEach(el => el.addEventListener('pointerdown', e => {
+  const b = e.target.closest('[data-act]');
+  el._down = b ? { act: b.dataset.act, id: b.dataset.id, x: e.clientX, y: e.clientY } : null;
+  if (b) b.classList.add('down');
+}));
+/* slippet fanges i hele dokumentet, så knappen ikke blir hengende inne om fingeren dras ut av feltet */
+document.addEventListener('pointerup', e => {
+  for (const el of zones) {
+    const d = el._down; if (!d) continue;
+    unpress(el);
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 24) continue;
+    const hit = document.elementFromPoint(e.clientX, e.clientY), t = hit && hit.closest('[data-act]');
+    if (t && el.contains(t) && t.dataset.act === d.act) act(d.act, d.id);
+  }
+}, true);
+document.addEventListener('pointercancel', () => zones.forEach(unpress), true);
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-act]'); if (!b || b.closest('#inst')) return;
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  if (b.closest('#inst,#banner') && e.detail !== 0) return;          // berøring tas av tapZone; tastatur går hit
   act(b.dataset.act, b.dataset.id);
 });
 function act(act, id) {
@@ -904,9 +1151,9 @@ function act(act, id) {
     case 'close': closeCard(); break;
     case 'gohere': if (pin) { const p = pin; startNav('Valgt punkt', [fix ? fix.p : st.last || homeP(), p], 'pin'); } break;
     case 'sharepin': if (pin) share(`Posisjon: ${fmtPos(pin).join(' ')}\nhttps://maps.apple.com/?ll=${pin[0].toFixed(5)},${pin[1].toFixed(5)}&q=Posisjon`, 'Posisjon'); break;
-    case 'dest': { const d = R.dest.find(x => x.id === id); if (d) { startNav(d.n, d.path, d.id); closeSheet(); } break; }
-    case 'leg': { const [tid, j] = id.split(':'), t = R.tours.find(x => x.id === tid), l = t && t.legs[+j]; if (l) { startNav(`${l.fr} → ${l.to}`, l.path, id); closeSheet(); } break; }
-    case 'home': startHome(); closeSheet(); break;
+    case 'dest': { const d = R && R.dest.find(x => x.id === id); if (d) { startNav(d.n, d.path, d.id); closeSheet(); } break; }
+    case 'leg': { const [tid, j] = id.split(':'), t = R && R.tours.find(x => x.id === tid), l = t && t.legs[+j]; if (l) { startNav(`${l.fr} → ${l.to}`, l.path, id); closeSheet(); } break; }
+    case 'home': if (notice && notice.kind === 'home') notice = null; startHome(); closeSheet(); break;
     case 'rev': reverseNav(); renderSheet(); break;
     case 'stopnav': stopNav(); renderSheet(); break;
     case 'showroute': if (st.nav) { st.follow = false; followUi(); closeSheet(); map.fitBounds(L.latLngBounds(st.nav.path).pad(.15)); } break;
@@ -929,21 +1176,27 @@ function act(act, id) {
     case 'mobshare': if (st.mob && st.mob.p) share(`MANN OVER BORD ${new Date(st.mob.t).toLocaleTimeString('nb-NO', { hour: '2-digit', minute: '2-digit' })}\nPosisjon: ${fmtPos(st.mob.p).join(' ')}\n(${st.mob.p[0].toFixed(5)}, ${st.mob.p[1].toFixed(5)})`, 'MOB'); break;
     case 'backroute': if (notice) { startNav('Tilbake fra ' + notice.name, notice.path.slice().reverse(), notice.id + '-r'); notice = null; render(); } break;
     case 'noticeoff': notice = null; render(); break;
+    case 'reload': flush(); location.reload(); break;
+    case 'updlater': updReady = false; render(); toast('Den nye versjonen tas i bruk neste gang appen åpnes'); break;
+    case 'offyes': closeCard(); openSheet('off'); download(packList('mandal'), PACKS.mandal.n, 'mandal'); break;
+    case 'offno': st.offAsk = Date.now(); save(); closeCard(); toast('Du finner nedlastingen under Meny → Offline-kart'); break;
     case 'dl': download(packList(id), PACKS[id].n, id); break;
     case 'dlview': download(viewList(), 'Utsnitt'); break;
     case 'dlstop': if (dl) dl.abort = true; break;
     case 'dlclear': if (confirm('Slette alle lagrede kart på denne iPad-en?')) caches.delete('tiles').then(() => { st.packs = {}; save(); renderSheet(); toast('Lagrede kart er slettet'); }); break;
     case 'mode': st.mode = id; save(); applyMode(); drawBoat(); renderSheet(); break;
     case 'vec': st.vec = +id; save(); drawBoat(); renderSheet(); break;
-    case 'tog': if (id === 'ahead') st.ahead = !st.ahead; else st.ly[id] = !st.ly[id]; save(); layers(); followTo(); renderSheet(); break;
+    case 'tog':
+      if (id in st.ly) st.ly[id] = !st.ly[id]; else st[id] = !st[id];
+      save(); layers(); zoomUi(); azCand = null; followTo(); renderSheet(); clock(); break;
     case 'demo': closeSheet(); startDemo(); break;
-    case 'sethome': if (fix) { st.home = [+fix.p[0].toFixed(5), +fix.p[1].toFixed(5)]; save(); drawOverlays(); renderSheet(); toast('Hjemmehavna er lagret på denne iPad-en'); } break;
-    case 'clearhome': st.home = null; save(); drawOverlays(); renderSheet(); break;
+    case 'sethome': if (fix) { st.home = [+fix.p[0].toFixed(5), +fix.p[1].toFixed(5)]; save(); drawOverlays(); renderSheet(); render(); toast('Hjemmehavna er lagret på denne iPad-en'); } break;
+    case 'clearhome': st.home = null; save(); drawOverlays(); renderSheet(); render(); break;
     case 'demostop': stopDemo(); renderSheet(); break;
   }
 }
 document.addEventListener('input', e => {
-  if (e.target.id === 'crRange') { st.cruise = +e.target.value; $('#crV').textContent = st.cruise + ' kn'; save(); render(); }
+  if (e.target.id === 'crRange') { st.cruise = +e.target.value; $('#crV').textContent = st.cruise + ' kn'; save(); render(); clock(); }
   if (e.target.id === 'anRange') { const r = +e.target.value; $('#anR').textContent = r + ' m'; st.anchorR = r; if (st.anchor) { st.anchor.r = r; drawAnchor(); } save(); render(); }
 });
 
@@ -957,16 +1210,22 @@ function routeFromLink(r) {
 
 /* ---------- oppstart ---------- */
 function begin(withDemo) {
+  if (started) return;
   started = true; $('#start').hidden = true;
   unlockAudio(); wake();
-  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
-  if (withDemo) startDemo(); else startGps();
-  const r = QS.get('rute'); if (r && !withDemo) routeFromLink(r);
-  if (st.follow && !fix) map.setView(st.last || homeP(), Math.max(map.getZoom(), 13));
-  loadWx();
+  try { navigator.storage.persist().catch(() => { }); } catch (e) { }
+  if (withDemo && R) startDemo(); else startGps();
+  const r = QS.get('rute');
+  if (r && !withDemo && R) {
+    routeFromLink(r);
+    const u = new URL(location.href); u.searchParams.delete('rute'); history.replaceState(null, '', u.pathname + u.search);
+  }
+  if (st.follow && !fix) { prog(); map.setView(st.last || homeP(), Math.max(map.getZoom(), 13)); }
+  loadWx(); chips();
+  if (!withDemo) setTimeout(offerOffline, 4000);
 }
-$('#bStart').onclick = () => { unlockAudio(); ready.then(() => begin(false)); };
-$('#bDemo').onclick = () => { unlockAudio(); ready.then(() => begin(true)); };
+$('#bStart').onclick = () => { unlockAudio(); st.seen = true; save(); ready.then(() => begin(false)); };
+$('#bDemo').onclick = () => { unlockAudio(); st.seen = true; save(); ready.then(() => begin(true)); };
 {
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -977,12 +1236,19 @@ const ready = fetch('data/routes.json').then(r => r.json()).then(d => {
   R = d; drawOverlays(); drawMob(); drawAnchor(); render();
   if (track.length) lyTrack.setLatLngs(track.map(p => [p[0], p[1]]));
 }).catch(() => toast('Fant ikke rutene fra Båtplan'));
-applyMode(); clock(); render(); scaleBar();
+applyMode(); zoomUi(); clock(); render(); scaleBar();
+/* etter første gang starter appen rett i kartet */
+if (st.seen) { $('#start').hidden = true; ready.then(() => begin(false)); }
 setInterval(() => { clock(); chips(); if (st.mode === 'auto') applyMode(); if (st.mob && fix) render(); if (notice && notice.until < Date.now()) { notice = null; render(); } }, 1000);
 setInterval(() => { if (started) loadWx(); }, 10 * 60e3);
 
+/* ny versjon: last inn med en gang hvis båten ikke er midt i noe, ellers spør i banneret */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const had = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => { });
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('Ny versjon er installert. Lukk og åpne appen for å bruke den.', 6000); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had) return;
+    const idle = !st.nav && !st.mob && !st.anchor && !dl && !demo && !locked && $('#sheet').hidden && $('#card').hidden && $('#alarm').hidden;
+    if (idle) { flush(); location.reload(); } else { updReady = true; render(); }
+  });
 }

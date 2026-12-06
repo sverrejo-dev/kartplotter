@@ -14,19 +14,22 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="lib/leaflet.css">
 <link rel="stylesheet" href="app.css">
+<script>try{if((JSON.parse(localStorage.getItem('plotter-v1'))||{}).seen)document.documentElement.className='seen'}catch(e){}</script>
 <title>Båtplan Kartplotter</title>
 </head>
 <body data-mode="dag">
 <div id="map" aria-label="Sjøkart"></div>
+<div id="press" aria-hidden="true"></div>
 
 <header id="top">
   <div class="chips">
     <button id="cGps" class="chip" type="button"><i></i><span>Venter på GPS</span></button>
-    <button id="cNet" class="chip" type="button"><i></i><span>Nett</span></button>
-    <button id="cWake" class="chip" type="button"><i></i><span>Skjerm</span></button>
-    <span id="cDemo" class="chip demo" hidden><i></i><span>Demo</span></span>
+    <button id="cDemo" class="chip demo" type="button" hidden><i></i><span>Demo · trykk for å avslutte</span></button>
+    <button id="cNet" class="chip warn" type="button" hidden><i></i><span>Uten nett · lagrede kart</span></button>
+    <button id="cWake" class="chip warn" type="button" hidden><i></i><span>Skjermen kan slukke</span></button>
+    <span id="cLock" class="chip lockc" hidden><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Låst for berøring</span></span>
   </div>
-  <div class="clock"><b id="clk">--:--</b><span id="sun"></span></div>
+  <div class="clock"><b id="clk">--:--</b><span id="sun"></span><span id="homeLn" hidden></span></div>
 </header>
 
 <button id="bMob" class="mob" type="button" aria-label="Mann over bord. Hold inne i ett sekund."><span>MOB</span><small>hold inne</small></button>
@@ -35,9 +38,15 @@
   <button id="bFollow" class="rb on" type="button" aria-label="Følg båten" title="Følg båten">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="8" fill="none"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg>
   </button>
-  <button id="bZin" class="rb" type="button" aria-label="Zoom inn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-  <button id="bZout" class="rb" type="button" aria-label="Zoom ut"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <div class="zoom" role="group" aria-label="Zoom">
+    <button id="bZin" type="button" aria-label="Zoom inn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="bAuto" type="button" aria-label="Auto-zoom etter fart" aria-pressed="true">AUTO</button>
+    <button id="bZout" type="button" aria-label="Zoom ut"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  </div>
   <button id="bLight" class="rb" type="button" aria-label="Lysmodus"></button>
+  <button id="bLock" class="rb" type="button" aria-label="Lås skjermen for berøring">
+    <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path class="shackle" d="M8 11V8a4 4 0 0 1 7.7-1.6"/></svg>
+  </button>
   <button id="bMenu" class="rb menu" type="button" aria-label="Meny"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Meny</span></button>
 </nav>
 
@@ -83,13 +92,14 @@
       <li><b>Skjermen holdes våken</b> så lenge appen er åpen. GPS-en virker bare når skjermen er på.</li>
       <li><b>Last ned kart hjemme</b> på wifi: Meny → Offline-kart. Da virker kartet uten dekning.</li>
       <li><b>MOB:</b> hold inne den røde knappen i ett sekund. Posisjonen lagres i det du trykker.</li>
+      <li><b>Sjøsprøyt på skjermen?</b> Trykk på hengelåsen. Da ligger kartet i ro til du holder låsen inne igjen.</li>
     </ul>
     <div class="st-btns">
       <button id="bStart" class="big" type="button">Start kartplotteren</button>
       <button id="bDemo" class="ghost" type="button">Prøv demo: tur til Ny-Hellesund</button>
     </div>
     <p id="stHint" class="st-hint" hidden>Tips: Trykk <b>Del</b> → <b>Legg til på Hjem-skjerm</b>. Da åpner kartplotteren i fullskjerm og husker offline-kartene.</p>
-    <p class="st-warn">Et hjelpemiddel, ikke godkjent navigasjonsutstyr. Følg sjøkart, sjømerker og godt sjømannskap.</p>
+    <p class="st-warn">Neste gang starter appen rett i kartet. Et hjelpemiddel, ikke godkjent navigasjonsutstyr: følg sjøkart, sjømerker og godt sjømannskap.</p>
   </div>
 </section>
 
