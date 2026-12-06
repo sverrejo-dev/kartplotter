@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b1630">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kartplotter">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="app.css">
+<title>Båtplan Kartplotter</title>
+</head>
+<body data-mode="dag">
+<div id="map" aria-label="Sjøkart"></div>
+
+<header id="top">
+  <div class="chips">
+    <button id="cGps" class="chip" type="button"><i></i><span>Venter på GPS</span></button>
+    <button id="cNet" class="chip" type="button"><i></i><span>Nett</span></button>
+    <button id="cWake" class="chip" type="button"><i></i><span>Skjerm</span></button>
+    <span id="cDemo" class="chip demo" hidden><i></i><span>Demo</span></span>
+  </div>
+  <div class="clock"><b id="clk">--:--</b><span id="sun"></span></div>
+</header>
+
+<button id="bMob" class="mob" type="button" aria-label="Mann over bord. Hold inne i ett sekund."><span>MOB</span><small>hold inne</small></button>
+
+<nav id="side" aria-label="Kartknapper">
+  <button id="bFollow" class="rb on" type="button" aria-label="Følg båten" title="Følg båten">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="8" fill="none"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg>
+  </button>
+  <button id="bZin" class="rb" type="button" aria-label="Zoom inn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="bZout" class="rb" type="button" aria-label="Zoom ut"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button id="bLight" class="rb" type="button" aria-label="Lysmodus"></button>
+  <button id="bMenu" class="rb menu" type="button" aria-label="Meny"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Meny</span></button>
+</nav>
+
+<div id="banner" hidden></div>
+<button id="bRefollow" class="refollow" type="button" hidden>
+  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="8" fill="none"/></svg>Følg båten</button>
+<div id="card" class="card" hidden></div>
+<div id="scale" aria-hidden="true"><i></i><span></span></div>
+
+<footer id="inst" aria-live="off"></footer>
+
+<aside id="sheet" aria-label="Meny" hidden>
+  <div class="sh-head">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="nav" type="button">Naviger</button>
+      <button role="tab" data-tab="wx" type="button">Vær</button>
+      <button role="tab" data-tab="log" type="button">Turlogg</button>
+      <button role="tab" data-tab="anchor" type="button">Ankervakt</button>
+      <button role="tab" data-tab="off" type="button">Offline-kart</button>
+      <button role="tab" data-tab="set" type="button">Innstillinger</button>
+    </div>
+    <button id="bClose" class="x" type="button" aria-label="Lukk menyen">×</button>
+  </div>
+  <div id="shBody" class="sh-body"></div>
+</aside>
+
+<div id="alarm" hidden>
+  <div class="al-box">
+    <b id="alTitle">Alarm</b>
+    <p id="alText"></p>
+    <button id="alStop" type="button">Stopp alarmen</button>
+  </div>
+</div>
+
+<div id="toast" role="status"></div>
+
+<section id="start">
+  <div class="st-box">
+    <img src="icons/icon-192.png" alt="" width="84" height="84">
+    <h1>Kartplotter</h1>
+    <p class="st-sub">Nordkapp Noblesse 25 · hjemmehavn Mandal</p>
+    <ul>
+      <li><b>Skjermen holdes våken</b> så lenge appen er åpen. GPS-en virker bare når skjermen er på.</li>
+      <li><b>Last ned kart hjemme</b> på wifi: Meny → Offline-kart. Da virker kartet uten dekning.</li>
+      <li><b>MOB:</b> hold inne den røde knappen i ett sekund. Posisjonen lagres i det du trykker.</li>
+    </ul>
+    <div class="st-btns">
+      <button id="bStart" class="big" type="button">Start kartplotteren</button>
+      <button id="bDemo" class="ghost" type="button">Prøv demo: tur til Ny-Hellesund</button>
+    </div>
+    <p id="stHint" class="st-hint" hidden>Tips: Trykk <b>Del</b> → <b>Legg til på Hjem-skjerm</b>. Da åpner kartplotteren i fullskjerm og husker offline-kartene.</p>
+    <p class="st-warn">Et hjelpemiddel, ikke godkjent navigasjonsutstyr. Følg sjøkart, sjømerker og godt sjømannskap.</p>
+  </div>
+</section>
+
+<script src="lib/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
