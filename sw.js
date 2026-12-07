@@ -2,7 +2,7 @@
    App-filene lagres så appen starter uten nett. Kartruter fra Kartverket lagres i «tiles» første gang de vises,
    og hentes derfra senere (også uten nett). Mangler en kartrute uten nett, lages den av et grovere nivå som er lagret,
    så kartet blir uskarpt i stedet for tomt. Øk V når app-filene endres. */
-const V = 'v4';
+const V = 'v5';
 const SHELL = 'shell-' + V, TILES = 'tiles';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'lib/leaflet.js', 'lib/leaflet.css',
   'data/routes.json', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];

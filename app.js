@@ -249,8 +249,11 @@ function autoZoom() {                                         // nytt nivå før
   if (now - azCand.t < 8000) return null;
   azCand = null; return want;
 }
+let fwait = false;
 function followTo(anim = true, zz = null) {
-  if (!fix || !st.follow || panning) return;
+  if (!fix || !st.follow) return;
+  /* mens kartet zoomer: flytt til båten når zoomen er ferdig, ellers blir kartet stående til neste GPS-posisjon */
+  if (panning || map._animatingZoom) { if (!fwait) { fwait = true; map.once('zoomend', () => { fwait = false; followTo(anim, zz); }); } return; }
   const z = zz != null ? zz : map.getZoom(), s = map.getSize();
   const top = 64, bot = $('#inst').offsetHeight + 16, visH = Math.max(100, s.y - top - bot);
   let bx = s.x / 2, by = top + visH / 2;
