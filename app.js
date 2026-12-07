@@ -1,7 +1,8 @@
 /* Båtplan Kartplotter: GPS-kartplotter for iPad, laget for en Nordkapp Noblesse 25 med hjemmehavn i Mandal.
-   Sjøkart: Kartverket (sjokartraster, CC BY 4.0). Vær: MET Norge. Ruter: Båtplan Mandal. */
+   Sjøkart: Kartverket (sjokartraster, CC BY 4.0). Vær: MET Norge. Ruter: Båtplan Mandal.
+   Skip (AIS): Kystverket og BarentsWatch (NLOD), via et lite relé brukeren setter opp selv. */
 'use strict';
-const VER = '1.1';
+const VER = '1.2';
 const $ = s => document.querySelector(s);
 const NM = 1852, KN = 1.943844;                    // meter per nautisk mil, m/s -> knop
 const BOAT = { n: 'Nordkapp Noblesse 25', cruise: 28, wOk: 7, wMax: 12, hOk: .7, hMax: 1.5 };
@@ -13,7 +14,8 @@ const QS = new URLSearchParams(location.search);
 
 /* ---------- tilstand ---------- */
 const DEF = { mode: 'auto', follow: true, ahead: true, autoZoom: true, remind: true, vec: 6, cruise: BOAT.cruise,
-  ly: { led: true, ferry: true, dest: true, track: true }, nav: null, mob: null, anchor: null, last: null, packs: {}, zoom: 14, seen: false };
+  ly: { led: true, ferry: true, dest: true, track: true, wx: true, ais: true }, nav: null, mob: null, anchor: null, last: null, packs: {}, zoom: 14, seen: false,
+  aisUrl: '', aisWarn: true, news: '' };
 const st = Object.assign({}, DEF, safeJSON(localStorage.getItem('plotter-v1'), {}));
 st.ly = Object.assign({}, DEF.ly, st.ly);
 function safeJSON(s, d) { try { return s ? JSON.parse(s) : d; } catch (e) { return d; } }
@@ -144,7 +146,7 @@ const map = L.map('map', { zoomControl: false, minZoom: 5, maxZoom: 18, zoomSnap
   .setView(st.last || homeP(), st.zoom || 13);
 map.attributionControl.setPrefix(false);
 const chart = L.tileLayer(TILE, { maxNativeZoom: 17, maxZoom: 18, minZoom: 5, crossOrigin: true, keepBuffer: 3, className: 'chart',
-  attribution: 'Sjøkart © <a href="https://kartverket.no">Kartverket</a> · Vær © MET Norge' }).addTo(map);
+  attribution: 'Sjøkart © <a href="https://kartverket.no">Kartverket</a> · Vær © MET Norge · AIS © Kystverket' }).addTo(map);
 let tileHintAt = 0;
 chart.on('tileerror', () => {
   if (navigator.onLine || !started || Date.now() - tileHintAt < 90e3) return;
@@ -153,7 +155,10 @@ chart.on('tileerror', () => {
 });
 map.createPane('routes').style.zIndex = 420;
 map.createPane('boat').style.zIndex = 640;
+map.createPane('wx').style.zIndex = 410;                 // vind og bølger: under ruta
+map.createPane('ais').style.zIndex = 630;                // skip: over ruta, under båten
 const lyLed = L.layerGroup(), lyFerry = L.layerGroup(), lyDest = L.layerGroup(), lyHome = L.layerGroup().addTo(map);
+const lyWx = L.layerGroup(), lyAis = L.layerGroup(), lyAisVec = L.layerGroup();
 const lyTrack = L.polyline([], { color: '#1f4bff', weight: 3.5, opacity: .85, interactive: false });
 const lyRoute = L.layerGroup().addTo(map), lyVec = L.layerGroup().addTo(map), lyAnchor = L.layerGroup().addTo(map), lyMob = L.layerGroup().addTo(map), lyPin = L.layerGroup().addTo(map);
 const accCircle = L.circle(RIVER, { radius: 10, stroke: false, fillColor: '#1f4bff', fillOpacity: .12, interactive: false });
@@ -181,8 +186,8 @@ function layers() {
   const want = [[lyLed, st.ly.led], [lyFerry, st.ly.ferry], [lyDest, st.ly.dest && z >= 10], [lyTrack, st.ly.track]];
   for (const [l, on] of want) { if (on && !map.hasLayer(l)) l.addTo(map); if (!on && map.hasLayer(l)) map.removeLayer(l); }
 }
-map.on('zoomend', () => { panning = false; layers(); st.zoom = map.getZoom(); save(); scaleBar(); });
-map.on('moveend', scaleBar);
+map.on('zoomend', () => { panning = false; layers(); st.zoom = map.getZoom(); save(); scaleBar(); drawAis(); });
+map.on('moveend', () => { scaleBar(); wxView(); });
 
 /* aktiv rute: tilbakelagt del grå, resten oransje med hvit kant */
 function drawRoute() {
@@ -297,6 +302,7 @@ function onPos(pos) {
   render();
   nightHint();
   if (wx == null || Date.now() - wx.t > 30 * 60e3 || dist(wx.p, p) > 10e3) loadWx();
+  if (!nc || Date.now() - nc.t > 10 * 60e3 || dist(nc.p, p) > 4e3) loadNow();
 }
 function addTrack() {
   const l = track[track.length - 1];
@@ -354,7 +360,8 @@ function startDemo() {
     const f = (s - cum[k - 1]) / ((cum[k] - cum[k - 1]) || 1);
     return [path[k - 1][0] + (path[k][0] - path[k - 1][0]) * f, path[k - 1][1] + (path[k][1] - path[k - 1][1]) * f];
   };
-  demo = { s: 0, v: 0, X };
+  demo = { s: 0, v: 0, X, at, total };
+  aisReset();
   sogS = cogS = prev = null; fix = null;
   startNav(d.n, path, d.id, true);
   st.follow = true; followUi();
@@ -375,6 +382,7 @@ function startDemo() {
 function stopDemo(quiet) {
   if (!demo) return;
   clearInterval(demo.timer); demo = null; $('#cDemo').hidden = true;
+  aisReset(); drawAis(); renderLyp();
   if (!quiet) { fix = null; prev = sogS = cogS = null; map.removeLayer(boat); map.removeLayer(accCircle); lyVec.clearLayers(); stopNav(true); startGps(); render(); toast('Demo avsluttet. Bruker iPad-ens GPS.'); }
 }
 
@@ -578,7 +586,7 @@ function gesture() {
 ['pointerdown', 'touchend', 'keydown'].forEach(ev => document.addEventListener(ev, gesture, { capture: true, passive: true }));
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { flush(); return; }
-  if (started) { wake(); resumeAudio(); }
+  if (started) { wake(); resumeAudio(); loadAis(); gridLoad(); loadNow(); }
 });
 window.addEventListener('pagehide', flush);
 
@@ -612,6 +620,405 @@ async function loadWx(force) {
 const lvl = (v, ok, max) => v == null ? '' : v <= ok ? 'var(--go)' : v < max ? 'var(--maybe)' : 'var(--no)';
 function wxNow() { if (!wx || !wx.rows.length) return null; const now = Date.now(); let r = wx.rows[0]; for (const x of wx.rows) if (new Date(x.t) <= now) r = x; return r; }
 
+/* ---------- vær akkurat nå: MET nowcast (målinger og radar, oppdateres hvert femte minutt) ---------- */
+const MET = 'https://api.met.no/weatherapi/';
+const lvN = (v, ok, max) => v == null ? 0 : v <= ok ? 0 : v < max ? 1 : 2;      // 0 fint, 1 krevende, 2 for mye for båten
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+let nc = safeJSON(localStorage.getItem('plotter-nc'), null), ncBusy = false;
+async function loadNow(force) {
+  if (ncBusy || !navigator.onLine) return;
+  const p = fix ? fix.p : st.last || homeP();
+  if (!force && nc && Date.now() - nc.t < 9 * 60e3 && dist(nc.p, p) < 4e3) return;
+  ncBusy = true;
+  try {
+    const j = await fetch(`${MET}nowcast/2.0/complete?lat=${p[0].toFixed(3)}&lon=${p[1].toFixed(3)}`).then(r => r.ok ? r.json() : null);
+    const ts = j && j.properties && j.properties.timeseries;
+    if (ts && ts.length && ts[0].data.instant.details.wind_speed != null) {
+      const d = ts[0].data.instant.details;
+      nc = { t: Date.now(), p, ws: d.wind_speed, wd: d.wind_from_direction, wg: d.wind_speed_of_gust, temp: d.air_temperature,
+        radar: j.properties.meta && j.properties.meta.radar_coverage, rain: ts.map(s => [Date.parse(s.time), s.data.instant.details.precipitation_rate]) };
+      localStorage.setItem('plotter-nc', JSON.stringify(nc));
+    }
+  } catch (e) { /* prøver igjen om ti minutter */ }
+  ncBusy = false; render(); if (tab === 'wx') renderSheet();
+}
+/* nowcast gjelder der den ble hentet, og bare en stund */
+function ncNow() {
+  if (!nc || Date.now() - nc.t > 40 * 60e3) return null;
+  return dist(nc.p, fix ? fix.p : st.last || homeP()) < 8e3 ? nc : null;
+}
+function rainTxt(n) {
+  if (!n || !n.rain || n.radar === 'no coverage') return '';
+  const now = Date.now(), r = n.rain.filter(x => x[0] >= now - 4 * 60e3 && x[1] != null);
+  if (!r.length) return '';
+  const wet = x => x[1] >= .1, kind = v => v >= 4 ? 'kraftig regn' : v >= 1 ? 'regn' : 'litt regn';
+  if (wet(r[0])) { const dry = r.find(x => !wet(x)); return cap(kind(r[0][1])) + (dry ? ` nå · opphold om ${dur(dry[0] - now)}` : ' nå og videre'); }
+  const w = r.find(wet);
+  return w ? `${cap(kind(Math.max(...r.filter(wet).map(x => x[1]))))} om ${dur(w[0] - now)}` : `Opphold til minst ${hhmm(r[r.length - 1][0])}`;
+}
+
+/* ---------- vind og bølger i kartet: et rutenett av MET-punkter over det du ser på ----------
+   Punktene ligger fast (0,01° nord–sør og 0,02° øst–vest ved zoom 14, dobbelt så glissent for hvert nivå ut),
+   så det som er hentet, brukes igjen når kartet flyttes. Havmodellen svarer med nærmeste sjøpunkt:
+   ligger det langt unna, er punktet på land og vises ikke. */
+let grid = new Map(safeJSON(localStorage.getItem('plotter-grid'), []));
+let wxH = 0, wxHT = 0, gq = [], gRun = 0, gSig = '', gSaveT = 0, gViewT = 0, drawWxT = 0;
+const gIn = new Set(), gFail = new Map(), WXH = [0, 1, 2, 3, 6];
+const gkey = (la, lo) => la.toFixed(3) + ',' + lo.toFixed(3);
+function gridPts() {
+  const z = map.getZoom(); if (z < 9) return [];
+  const b = map.getBounds().pad(.08), k = 2 ** Math.max(0, 14 - z);
+  let dy = .01 * k, dx = .02 * k;
+  while ((b.getNorth() - b.getSouth()) / dy * ((b.getEast() - b.getWest()) / dx) > 48) { dy *= 2; dx *= 2; }
+  const out = [];
+  for (let i = Math.ceil(b.getSouth() / dy); i * dy <= b.getNorth(); i++)
+    for (let j = Math.ceil(b.getWest() / dx); j * dx <= b.getEast(); j++) out.push([+(i * dy).toFixed(3), +(j * dx).toFixed(3)]);
+  return out;
+}
+/* svar: data, false (ingen data her) eller null (nettfeil, prøv igjen) */
+const getJ = u => fetch(u).then(r => r.ok ? r.json() : r.status >= 400 && r.status < 500 ? false : null).catch(() => null);
+const series = (ts, f) => { const t0 = Date.now() - 2 * 3600e3; return ts.filter(s => Date.parse(s.time) >= t0).slice(0, 12).map(f); };
+async function gridFetch(la, lo) {
+  const q = `lat=${la}&lon=${lo}`, k = gkey(la, lo);
+  const [f, o] = await Promise.all([getJ(`${MET}locationforecast/2.0/compact?${q}`), getJ(`${MET}oceanforecast/2.0/complete?${q}`)]);
+  if (f === false) { grid.set(k, { t: Date.now(), w: [], o: null, sea: false }); return true; }
+  if (!f || o === null) return false;
+  const g = { t: Date.now(), w: series(f.properties.timeseries, s => { const d = s.data.instant.details; return [Date.parse(s.time), d.wind_speed, d.wind_from_direction]; }), o: null, sea: false };
+  if (o && o.geometry) {
+    const c = o.geometry.coordinates;
+    g.sea = dist([la, lo], [c[1], c[0]]) < 1500;
+    if (g.sea) g.o = series(o.properties.timeseries, s => { const d = s.data.instant.details; return [Date.parse(s.time), d.sea_surface_wave_height, d.sea_surface_wave_from_direction]; });
+  }
+  grid.set(k, g);
+  return true;
+}
+function gridLoad() {
+  if (!st.ly.wx || !started || !navigator.onLine || document.hidden) return;
+  const now = Date.now(), c = map.getCenter(), cc = [c.lat, c.lng];
+  gq = gridPts().filter(([la, lo]) => {
+    const k = gkey(la, lo), g = grid.get(k);
+    if (gIn.has(k) || gFail.get(k) > now - 120e3) return false;
+    return !g || now - g.t > (g.sea === false ? 7 * 864e5 : 50 * 60e3);
+  }).sort((a, b) => dist(a, cc) - dist(b, cc));
+  while (gRun < 4 && gq.length) gridWorker();
+  drawWx();
+}
+async function gridWorker() {
+  gRun++;
+  while (gq.length) {
+    const [la, lo] = gq.shift(), k = gkey(la, lo);
+    if (gIn.has(k)) continue;
+    gIn.add(k);
+    let ok = false;
+    try { ok = await gridFetch(la, lo); } catch (e) { }
+    gIn.delete(k);
+    if (!ok) gFail.set(k, Date.now());
+    drawWxSoon();
+  }
+  gRun--;
+  if (!gRun) { gridSave(); drawWx(); renderLyp(); }
+}
+function drawWxSoon() { if (!drawWxT) drawWxT = setTimeout(() => { drawWxT = 0; drawWx(); }, 250); }
+function gridSave() {
+  clearTimeout(gSaveT);
+  gSaveT = setTimeout(() => {
+    const now = Date.now();
+    const keep = [...grid].filter(([, g]) => now - g.t < (g.sea === false ? 7 * 864e5 : 12 * 3600e3)).sort((a, b) => b[1].t - a[1].t).slice(0, 400);
+    grid = new Map(keep);
+    try { localStorage.setItem('plotter-grid', JSON.stringify(keep)); } catch (e) { }
+  }, 2000);
+}
+function wxView() { drawWx(); clearTimeout(gViewT); gViewT = setTimeout(gridLoad, 700); }
+const near = (arr, t) => { let b = null; for (const r of arr || []) if (!b || Math.abs(r[0] - t) < Math.abs(b[0] - t)) b = r; return b && Math.abs(b[0] - t) <= 90 * 60e3 ? b : null; };
+const wxT = () => Math.floor(Date.now() / 3600e3) * 3600e3 + wxH * 3600e3;     // hel time som vises
+const ARROW = '<path d="M12 2.5 18.5 20 12 16.2 5.5 20z"/>';
+function drawWx() {
+  const on = st.ly.wx && started;
+  $('#wxLeg').hidden = !on;
+  if (!on) { if (map.hasLayer(lyWx)) map.removeLayer(lyWx); gSig = ''; return; }
+  if (!map.hasLayer(lyWx)) lyWx.addTo(map);
+  const t = wxT(), items = [];
+  let pend = 0;
+  for (const [la, lo] of gridPts()) {
+    const g = grid.get(gkey(la, lo));
+    if (!g) { pend++; continue; }
+    if (g.sea === false) continue;
+    const w = near(g.w, t); if (!w || w[1] == null) continue;
+    items.push([la, lo, w, near(g.o, t)]);
+  }
+  wxLegend(items.length, pend);
+  const sig = t + '|' + items.map(x => `${x[0]},${x[1]},${x[2][1]},${x[2][2]},${x[3] ? x[3][1] : ''}`).join('|');
+  if (sig === gSig) return;
+  gSig = sig;
+  lyWx.clearLayers();
+  for (const [la, lo, w, o] of items) {
+    const hs = o && o[1] != null ? o[1] : null;
+    const lv = Math.max(lvN(w[1], BOAT.wOk, BOAT.wMax), lvN(hs, BOAT.hOk, BOAT.hMax));
+    const html = `<div class="wxm l${lv}"><i><svg viewBox="0 0 24 24" style="transform:rotate(${Math.round(w[2] + 180)}deg)">${ARROW}</svg></i><b>${Math.round(w[1])}</b>${hs != null ? `<span>${dec(hs, 1)}</span>` : ''}</div>`;
+    L.marker([la, lo], { pane: 'wx', interactive: false, keyboard: false, icon: L.divIcon({ className: '', html, iconSize: null }) }).addTo(lyWx);
+  }
+}
+function wxLegend(n, pend) {
+  const z = map.getZoom(), tb = $('#wxTime'), next = WXH[(WXH.indexOf(wxH) + 1) % WXH.length];
+  tb.innerHTML = `<b>${wxH ? hhmm(wxT()) : 'Nå'}</b><small>${next ? '+' + next + ' t ▸' : 'tilbake ▸'}</small>`;
+  tb.classList.toggle('fut', wxH > 0);
+  tb.setAttribute('aria-label', wxH ? `Viser prognose for klokka ${hhmm(wxT())}. Trykk for ${next ? next + ' timer fram' : 'nå'}.` : 'Viser nå. Trykk for prognose en time fram.');
+  let msg = '<i class="l0"></i>fint<i class="l1"></i>krevende<i class="l2"></i>for mye';
+  if (z < 9) msg = 'Zoom inn for å se';
+  else if (!n && pend && navigator.onLine) msg = 'Henter fra MET …';
+  else if (!n && !navigator.onLine) msg = 'Trenger nett første gang';
+  const m = $('#wxMsg'); if (m.innerHTML !== msg) m.innerHTML = msg;
+}
+function setWxH(h) {
+  wxH = h; clearTimeout(wxHT);
+  if (wxH) wxHT = setTimeout(() => { wxH = 0; drawWx(); renderLyp(); }, 5 * 60e3);      // tilbake til nå etter fem minutter
+  drawWx(); renderLyp();
+}
+/* vind og bølger i nærmeste punkt som er hentet (til kortet når du holder fingeren på kartet) */
+function wxAt(p) {
+  let best = null, bd = 2500;
+  for (const [k, g] of grid) {
+    if (g.sea === false || !g.w.length) continue;
+    const q = k.split(',').map(Number), d = dist(p, q);
+    if (d < bd) { bd = d; best = g; }
+  }
+  const t = wxT(), w = best && near(best.w, t);
+  return w ? { w, o: near(best.o, t), t } : null;
+}
+
+/* ---------- skipstrafikk (AIS): Kystverkets åpne data via BarentsWatch og et lite relé (relay/ais-relay.js) ---------- */
+const ships = new Map();                           // mmsi -> {m, n, p, s, c, h, t, ty, l, d, ns, mk, cpa, dng}
+let aisT = 0, aisLast = 0, aisErr = null, aisBusy = false, aisFails = 0, aisWarnM = null, aisDemo = null, aisSel = null;
+const aisOk = {}, aisBeep = {};
+const SHIPCAT = t => t === 30 ? 'fiske' : (t >= 31 && t <= 35) || (t >= 50 && t <= 59) ? 'spes' : t === 36 || t === 37 ? 'fritid'
+  : t >= 40 && t <= 49 ? 'hurtig' : t >= 60 && t <= 69 ? 'pass' : t >= 70 && t <= 79 ? 'last' : t >= 80 && t <= 89 ? 'tank' : 'annet';
+const SHIPKIND = { 30: 'Fiskefartøy', 31: 'Slepefartøy', 32: 'Slepefartøy', 33: 'Mudringsfartøy', 34: 'Dykkerfartøy', 35: 'Militært fartøy', 36: 'Seilbåt', 37: 'Fritidsbåt',
+  50: 'Losbåt', 51: 'Redningsfartøy', 52: 'Slepebåt', 53: 'Havnefartøy', 54: 'Oljevernfartøy', 55: 'Kystvakt eller politi', 58: 'Ambulansebåt' };
+const shipKind = t => SHIPKIND[t] || { hurtig: 'Hurtigbåt', pass: 'Passasjerskip', last: 'Lasteskip', tank: 'Tankskip', spes: 'Arbeidsfartøy' }[SHIPCAT(t)] || 'Fartøy';
+const nice = s => String(s || '').trim().toLowerCase().replace(/(^|[\s(./])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+const aisActive = () => !!(st.ly.ais && started && (demo || st.aisUrl));
+const moving = v => v.s >= .7 && v.c != null;
+const shipAge = v => (Date.now() - v.t) / 1000;
+const shipLive = v => shipAge(v) < (moving(v) ? 900 : 3600);
+/* der skipet er nå: siste posisjon framskrevet med fart og kurs (høyst tre minutter) */
+function shipPos(v, now = Date.now()) {
+  const age = Math.min(180, Math.max(0, (now - v.t) / 1000));
+  return moving(v) ? project(v.p, v.c, v.s / KN * age) : v.p;
+}
+function upsertShip(x) {
+  if (!x || !x.m || !isFinite(x.la) || !isFinite(x.lo)) return;
+  const t = Date.parse(x.t) || Date.now();
+  let v = ships.get(x.m);
+  if (v && v.t > t) return;                                  // vi har en nyere melding
+  if (!v) { v = { m: x.m }; ships.set(x.m, v); }
+  v.n = nice(x.n) || 'MMSI ' + x.m; v.p = [+x.la, +x.lo]; v.t = t;
+  v.s = x.s != null && x.s >= 0 && x.s < 102 ? +x.s : 0;
+  v.c = x.c != null && x.c >= 0 && x.c < 360 ? +x.c : null;
+  v.h = x.h != null && x.h >= 0 && x.h < 360 ? +x.h : null;
+  v.ty = +x.ty || 0; v.l = +x.l || 0; v.d = String(x.d || '').trim(); v.ns = x.ns;
+}
+/* område å spørre om: det du ser på, og minst 6 nm rundt båten */
+function aisBox() {
+  const b = map.getBounds().pad(.3), c = fix ? fix.p : [map.getCenter().lat, map.getCenter().lng];
+  let s = Math.min(b.getSouth(), c[0] - .1), n = Math.max(b.getNorth(), c[0] + .1), w = Math.min(b.getWest(), c[1] - .19), e = Math.max(b.getEast(), c[1] + .19);
+  if (n - s > 1) { s = c[0] - .5; n = c[0] + .5; }
+  if (e - w > 2) { w = c[1] - 1; e = c[1] + 1; }
+  return [w, s, e, n];
+}
+async function aisFetch() {
+  if (!st.aisUrl || aisBusy) return;
+  aisBusy = true; aisLast = Date.now();
+  try {
+    const u = new URL(st.aisUrl);
+    u.searchParams.set('bbox', aisBox().map(v => v.toFixed(3)).join(','));
+    let r, j = null;
+    try { r = await fetch(u.href, { cache: 'no-store', credentials: 'omit' }); } catch (e) { throw new Error('net'); }
+    try { j = await r.json(); } catch (e) { throw new Error('nojson'); }
+    if (!r.ok || !j || !Array.isArray(j.v)) throw new Error(j && j.error ? j.error : 'http');
+    if (!demo) for (const x of j.v) upsertShip(x);
+    aisT = Date.now(); aisErr = null; aisFails = 0;
+  } catch (e) { aisErr = e.message || 'net'; aisFails++; }
+  aisBusy = false;
+  aisPrune(); drawAis(); aisCheck(); chips(); renderLyp(); aisStat();
+}
+function loadAis() {
+  if (!aisActive() || document.hidden) return;
+  if (demo) { demoShips(); drawAis(); renderLyp(); return; }
+  if (navigator.onLine) aisFetch();
+}
+const AIS_ERR = { net: 'Får ikke kontakt med reléet. Sjekk adressen, nettet og at workeren er publisert (Deploy).',
+  nojson: 'Reléet svarer, men ikke med AIS-data. Er koden limt inn og publisert (Deploy)?',
+  key: 'Feil passord: legg ?k=passordet bak adressen.', config: 'BW_ID og BW_SECRET mangler i Cloudflare.',
+  token: 'BarentsWatch godtar ikke klient-ID-en eller hemmeligheten. Sjekk BW_ID og BW_SECRET.',
+  ais: 'BarentsWatch svarer ikke akkurat nå. Prøver igjen.', bbox: 'Reléet forsto ikke forespørselen. Er det den nyeste koden?', http: 'Reléet svarte med en feil.' };
+const aisErrTxt = e => AIS_ERR[e] || String(e);
+function aisStatTxt() {
+  if (!st.aisUrl) return 'Ikke satt opp ennå.';
+  if (aisErr) return 'Virker ikke: ' + aisErrTxt(aisErr);
+  if (aisT) return `Virker. ${[...ships.values()].filter(shipLive).length} skip i området, oppdatert ${hhmm(aisT)}.`;
+  return 'Lagret. Henter skip når kartet er i gang.';
+}
+function aisStat() { const e = $('#aisStat'); if (e) { e.textContent = aisStatTxt(); e.className = aisErr ? 'bad' : aisT ? 'ok' : ''; } }
+function aisPrune() {
+  for (const [m, v] of ships) if (shipAge(v) > (moving(v) ? 1200 : 3600)) { if (v.mk) lyAis.removeLayer(v.mk); ships.delete(m); }
+}
+function aisReset() {
+  for (const v of ships.values()) if (v.mk) lyAis.removeLayer(v.mk);
+  ships.clear(); lyAisVec.clearLayers(); aisDemo = null; aisWarnM = null; aisT = 0; aisErr = null; aisFails = 0; aisLast = 0;
+}
+/* nærmeste passering (CPA) og når (TCPA), regnet med rett kurs og fast fart for begge */
+const vel = (sog, cog) => { if (!sog || cog == null) return [0, 0]; const s = sog / KN, c = rad(cog); return [Math.sin(c) * s, Math.cos(c) * s]; };
+function cpaTo(v) {
+  if (!fix) return null;
+  const P = xy(fix.p, shipPos(v)), a = vel(fix.sog, fix.cog), b = vel(moving(v) ? v.s : 0, v.c);
+  const dv = [b[0] - a[0], b[1] - a[1]], dv2 = dv[0] ** 2 + dv[1] ** 2;
+  const t = dv2 < 1e-4 ? 0 : Math.max(0, -(P[0] * dv[0] + P[1] * dv[1]) / dv2);
+  return { now: Math.hypot(P[0], P[1]), d: Math.hypot(P[0] + dv[0] * t, P[1] + dv[1] * t), t };
+}
+const AIS_CPA = 370, AIS_TCPA = 360;                        // 0,2 nm innen 6 minutter
+function aisCheck() {
+  let worst = null;
+  for (const v of ships.values()) {
+    const c = v.cpa = cpaTo(v);
+    v.dng = !!(st.aisWarn && c && v.s >= 3 && moving(v) && shipAge(v) < 180 && c.t > 0 && c.t < AIS_TCPA && c.d < AIS_CPA && c.now < 6000);
+    if (v.dng && !(aisOk[v.m] > Date.now()) && (!worst || c.t < worst.cpa.t)) worst = v;
+  }
+  const m = worst ? worst.m : null;
+  if (m === aisWarnM) return;
+  aisWarnM = m;
+  if (m != null && !(aisBeep[m] > Date.now() - 10 * 60e3)) {
+    aisBeep[m] = Date.now();
+    beep(1175, .12, .45); setTimeout(() => beep(1175, .12, .45), 190); setTimeout(() => beep(1568, .22, .45), 380);
+  }
+  render();
+}
+function shipIcon(cls, label, sz) {
+  const sym = cls.includes(' still') ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M12 1.5 19 22.5H5z"/></svg>';
+  return L.divIcon({ className: '', html: `<div class="${cls}" style="--sz:${sz}px">${sym}${label ? `<span class="sl">${label}</span>` : ''}</div>`, iconSize: [44, 44], iconAnchor: [22, 22] });
+}
+function drawAis() {
+  if (!aisActive()) { for (const l of [lyAis, lyAisVec]) if (map.hasLayer(l)) map.removeLayer(l); return; }
+  for (const l of [lyAisVec, lyAis]) if (!map.hasLayer(l)) l.addTo(map);
+  const now = Date.now(), z = map.getZoom(), mins = st.vec || 6;
+  lyAisVec.clearLayers();
+  for (const v of ships.values()) {
+    if (!shipLive(v)) { if (v.mk) { lyAis.removeLayer(v.mk); v.mk = null; } continue; }
+    const p = shipPos(v, now), mv = moving(v), cat = SHIPCAT(v.ty);
+    const label = z >= 12 && (mv || z >= 14) ? `${esc(v.n)}${mv ? `<small>${dec(v.s, 0)} kn</small>` : ''}` : '';
+    const cls = `ship c-${cat}${mv ? '' : ' still'}${v.dng ? ' dng' : ''}${mv && shipAge(v) > 180 ? ' old' : ''}`;
+    const sz = v.l > 150 ? 36 : v.l > 60 ? 31 : v.l > 20 ? 26 : 22, key = cls + '|' + label + '|' + sz;
+    if (!v.mk) {
+      const m = v.m;
+      v.mk = L.marker(p, { pane: 'ais', keyboard: false, icon: shipIcon(cls, label, sz) }).on('click', ev => { L.DomEvent.stop(ev); shipCard(m); }).addTo(lyAis);
+      v.key = key;
+    } else {
+      v.mk.setLatLng(p);
+      if (v.key !== key) { v.mk.setIcon(shipIcon(cls, label, sz)); v.key = key; }
+    }
+    const el = v.mk.getElement(), sv = el && el.querySelector('svg');
+    if (sv && mv) sv.style.transform = `rotate(${Math.round(v.h != null ? v.h : v.c)}deg)`;
+    if (mv && v.s >= 1.5) L.polyline([p, project(p, v.c, v.s / KN * 60 * mins)], { pane: 'ais', className: `aisv c-${cat}${v.dng ? ' dng' : ''}`, weight: 2.5, interactive: false }).addTo(lyAisVec);
+  }
+}
+function aisTick() {
+  if (!aisActive()) { if (aisWarnM != null) { aisWarnM = null; render(); } return; }
+  if (demo) demoShips();
+  else if (Date.now() - aisLast > (aisWarnM != null ? 8e3 : 15e3)) loadAis();
+  drawAis(); aisCheck(); shipCardLive();
+}
+function shipCardHtml(v) {
+  const p = shipPos(v), c = v.cpa || cpaTo(v), age = shipAge(v), d = fix ? dist(fix.p, p) : null, mv = moving(v);
+  let cb = '–', cs = '';
+  if (c && (mv || (fix && fix.sog > 1))) {
+    if (c.t > 0 && c.t < 3 * 3600) { cb = fmtDist(c.d); cs = 'om ' + dur(c.t * 1000); }
+    else { cb = 'Nå'; cs = 'går fra hverandre'; }
+  }
+  const state = v.ns === 1 ? 'ligger for anker' : v.ns === 5 ? 'ligger fortøyd' : v.ns === 7 ? 'fisker' : mv ? `kurs ${d3(v.c)} ${c16(v.c)}` : 'ligger stille';
+  return `<button class="x" type="button" data-act="close" aria-label="Lukk">×</button>
+    <h3><span class="sdot c-${SHIPCAT(v.ty)}"></span>${esc(v.n)}</h3>
+    <div class="k">${esc(shipKind(v.ty))}${v.l ? ' · ' + v.l + ' m' : ''}${v.d ? ' · skal til ' + esc(v.d) : ''}</div>
+    <div class="big3"><div><span>Avstand</span><b>${d != null ? fmtDist(d) : '–'}</b></div><div><span>Fart</span><b>${dec(v.s, v.s < 10 ? 1 : 0)} kn</b></div><div><span>Nærmest</span><b>${cb}</b>${cs ? `<em>${cs}</em>` : ''}</div></div>
+    ${v.dng ? `<p class="warn dng">Kan passere ${fmtDist(c.d)} unna om ${dur(c.t * 1000)}. Hold utkikk og vik i god tid.</p>` : ''}
+    <p>${cap(state)}${d != null ? ` · peiling ${d3(brg(fix.p, p))}` : ''} · siste melding for ${age < 90 ? Math.round(age) + ' s' : dur(age * 1000)} siden · MMSI ${v.m}${String(v.m).startsWith('999') ? ' (demo)' : ''}</p>`;
+}
+function shipCard(m) {
+  const v = ships.get(m); if (!v) return;
+  pin = null; lyPin.clearLayers(); closeLyp();
+  if (!$('#sheet').hidden) closeSheet();
+  showCard(shipCardHtml(v)); aisSel = m;
+}
+function shipCardLive() {
+  if (aisSel == null) return;
+  const v = ships.get(aisSel), c = $('#card');
+  if (!v || c.hidden) { aisSel = null; return; }
+  c.innerHTML = shipCardHtml(v);
+}
+/* demo: tre skip i fart og en redningsskøyte som ligger stille. Losbåten kommer mot deg i leia. */
+function demoShips() {
+  const now = Date.now();
+  if (!aisDemo) {
+    aisDemo = { t: now, s: Math.min(demo.total - 400, 7600) };
+    const iso = new Date(now).toISOString();
+    [{ m: 999000001, n: 'DEMO LASTESKIP', la: 57.962, lo: 7.72, s: 11.5, c: 262, ty: 70, l: 118, d: 'ROTTERDAM' },
+      { m: 999000002, n: 'DEMO HURTIGBÅT', la: 57.938, lo: 7.36, s: 24, c: 82, ty: 40, l: 34, d: 'KRISTIANSAND' },
+      { m: 999000003, n: 'DEMO REDNINGSSKØYTE', la: 58.001, lo: 7.48, s: 0, ty: 51, l: 17, ns: 1 },
+      { m: 999000004, n: 'DEMO LOSBÅT', la: 58, lo: 7.5, s: 14, c: 270, ty: 50, l: 16, d: 'MANDAL' }]
+      .forEach(x => upsertShip(Object.assign({ t: iso }, x)));
+  }
+  const dt = (now - aisDemo.t) / 1000 * demo.X; aisDemo.t = now;
+  for (const v of ships.values()) {
+    if (v.m === 999000004) {
+      aisDemo.s = Math.max(300, aisDemo.s - v.s / KN * dt);
+      const a = demo.at(aisDemo.s), b = demo.at(aisDemo.s - 40), c = brg(a, b);
+      v.p = project(a, (c + 90) % 360, 110); v.c = c; v.h = Math.round(c);
+      if (aisDemo.s <= 300) v.s = 0;
+    } else if (moving(v)) v.p = project(v.p, v.c, v.s / KN * dt);
+    v.t = now;
+  }
+}
+
+/* ---------- kartlag: vind og bølger, skip og de faste lagene ---------- */
+const WINDSVG = '<svg viewBox="0 0 24 24"><path d="M3 8.5h10.5a3 3 0 1 0-3-3"/><path d="M3 12.5h15a3 3 0 1 1-3 3"/><path d="M3 16.5h6"/></svg>';
+const SHIPSVG = '<svg viewBox="0 0 24 24"><path d="M3.5 14.5 5.5 20h13l2-5.5z"/><path d="M6.5 14.5V9h11v5.5"/><path d="M10.5 9V5h3v4"/></svg>';
+function openLyp() {
+  closeCard(); if (!$('#sheet').hidden) closeSheet();
+  $('#lyp').hidden = false; $('#bLayers').classList.add('on'); $('#bLayers').setAttribute('aria-expanded', 'true'); renderLyp();
+}
+function closeLyp() { $('#lyp').hidden = true; $('#bLayers').classList.remove('on'); $('#bLayers').setAttribute('aria-expanded', 'false'); }
+function renderLyp() {
+  const el = $('#lyp'); if (el.hidden) return;
+  const sw = (id, on, label) => `<button type="button" class="sw${on ? ' on' : ''}" data-act="tog" data-id="${id}" role="switch" aria-checked="${on}" aria-label="${label}"></button>`;
+  const n = [...ships.values()].filter(shipLive).length;
+  let aisSub;
+  if (demo) aisSub = `${n} demo-skip rundt båten`;
+  else if (!st.aisUrl) aisSub = 'Trenger et gratis oppsett først';
+  else if (aisErr) aisSub = aisErrTxt(aisErr);
+  else if (aisT) aisSub = `${n} skip i området · oppdatert ${hhmm(aisT)}`;
+  else aisSub = st.ly.ais ? 'Henter …' : 'Av';
+  const pts = grid.size ? [...grid.values()].reduce((a, g) => Math.max(a, g.t), 0) : 0;
+  el.innerHTML = `<button class="x" type="button" data-act="lypclose" aria-label="Lukk">×</button><h3>Kartlag</h3>
+    <div class="lrow"><div class="lic">${WINDSVG}</div><div class="lt"><b>Vind og bølger</b><span>MET Norge${pts ? ' · hentet ' + hhmm(pts) : ''}</span></div>${sw('wx', st.ly.wx, 'Vind og bølger')}</div>
+    ${st.ly.wx ? `<div class="seg lseg">${WXH.map(h => `<button type="button" class="${h === wxH ? 'on' : ''}" data-act="wxh" data-id="${h}">${h ? '+' + h + ' t' : 'Nå'}</button>`).join('')}</div>
+      <div class="lleg"><span class="l0"><i></i>Fint for båten</span><span class="l1"><i></i>Krevende</span><span class="l2"><i></i>For mye</span></div>
+      <p class="lnote">Pila viser hvor vinden blåser. Tallene er vind i m/s og bølgehøyde i meter. Gult fra ${BOAT.wOk} m/s eller ${dec(BOAT.hOk, 1)} m, rødt fra ${BOAT.wMax} m/s eller ${dec(BOAT.hMax, 1)} m.</p>` : ''}
+    <div class="lrow"><div class="lic">${SHIPSVG}</div><div class="lt"><b>Skipstrafikk (AIS)</b><span>${esc(aisSub)}</span></div>${st.aisUrl || demo ? sw('ais', st.ly.ais, 'Skipstrafikk') : ''}</div>
+    ${!st.aisUrl && !demo ? '<div class="btnrow lbtn"><button class="btn small" type="button" data-act="aissetup">Sett opp skip</button><button class="btn small sec" type="button" data-act="demo">Se demo</button></div>' : ''}
+    ${st.ly.ais && (st.aisUrl || demo) ? '<p class="lnote">Ferjer, lasteskip, losbåter og andre skip med AIS. Fritidsbåter under 45 m er ikke med. Trykk på et skip for detaljer.</p>' : ''}
+    <div class="lgrid">${[['led', 'Farleder'], ['ferry', 'Ferjerute'], ['dest', 'Turmål'], ['track', 'Spor']].map(([id, l]) => `<div class="lmini"><span>${l}</span>${sw(id, st.ly[id], l)}</div>`).join('')}</div>`;
+}
+/* hent og tegn alt som hører til kartlagene, etter en endring */
+function syncLayers() { layers(); drawWx(); gridLoad(); drawAis(); if (aisActive()) loadAis(); else aisCheck(); renderLyp(); }
+/* koden til reléet, rett til utklippstavla (Safari krever at det skjer i selve trykket) */
+async function copyRelay() {
+  const url = 'relay/ais-relay.js';
+  try {
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': fetch(url).then(r => r.text()).then(t => new Blob([t], { type: 'text/plain' })) })]);
+    } else await navigator.clipboard.writeText(await (await fetch(url)).text());
+    toast('Koden er kopiert. Lim den inn i Cloudflare.', 4000);
+  } catch (e) { window.open(url, '_blank'); toast('Koden er åpnet i et nytt vindu. Merk alt og kopier.', 5000); }
+}
+
 /* ---------- visning ---------- */
 /* GPS-merket vises alltid; de andre bare når noe er galt */
 function chips() {
@@ -625,6 +1032,7 @@ function chips() {
   g.className = 'chip ' + cls; g.lastElementChild.textContent = txt;
   $('#cNet').hidden = navigator.onLine;
   $('#cWake').hidden = !started || !!wl;
+  $('#cAis').hidden = !(aisActive() && !demo && (aisFails >= 2 || (aisT && navigator.onLine && Date.now() - aisT > 120e3)));
   if (st.anchor && fix && age > 60 && !demo && !(st.anchor.gpsSnooze > Date.now())) alarm('Mistet GPS', 'Ankervakta får ikke posisjon. Sjekk iPad-en og båten.', 'gps');
 }
 function clock() {
@@ -683,9 +1091,7 @@ function render() {
     progress = Math.max(0, Math.min(1, 1 - ni.dtg / (st.nav.len || 1)));
   } else {
     h.push(homeCell());
-    const w = wxNow();
-    h.push(w ? cell('Vær her', Math.round(w.ws), 'm/s', `${w.hs != null ? 'fra ' + DIRK[dirIx(w.wd)] + ' · ' + dec(w.hs, 1) + ' m sjø' : 'fra ' + DIRS[dirIx(w.wd)]}`, '', 'wx')
-      : cell('Vær her', '–', '', navigator.onLine ? 'henter fra MET…' : 'trenger nett', '', 'wx'));
+    h.push(wxCell());
     const pp = fix ? fmtPos(fix.p) : null;
     h.push(`<div class="cell tap" data-act="pos"><div class="l">Posisjon</div><div class="v pos">${pp ? pp[0] + '<br>' + pp[1] : '–'}</div></div>`);
   }
@@ -694,6 +1100,14 @@ function render() {
   inst.innerHTML = h.join('');
   if (inst._down) { const t = inst.querySelector(`[data-act="${inst._down.act}"]`); if (t) t.classList.add('down'); }
   banner(); followUi(); liveSheet();
+}
+/* vær der båten er: vind fra nowcast når den finnes, bølger fra prognosen. Prikken viser hva det betyr for båten. */
+function wxCell() {
+  const w = wxNow(), n = ncNow();
+  if (!w && !n) return cell('Vær her', '–', '', navigator.onLine ? 'henter fra MET…' : 'trenger nett', '', 'wx');
+  const ws = n ? n.ws : w.ws, wd = n ? n.wd : w.wd, hs = w ? w.hs : null;
+  const lv = Math.max(lvN(ws, BOAT.wOk, BOAT.wMax), lvN(hs, BOAT.hOk, BOAT.hMax));
+  return cell('Vær her', Math.round(ws), 'm/s', hs != null ? `fra ${DIRK[dirIx(wd)]} · ${dec(hs, 1)} m sjø` : `fra ${DIRS[dirIx(wd)]}`, `wxc l${lv}`, 'wx');
 }
 const HOMESVG = '<svg viewBox="0 0 24 24"><path d="M12 3 2 11h3v9h5v-6h4v6h5v-9h3z"/></svg>';
 const GOSVG = '<svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>';
@@ -716,6 +1130,10 @@ function banner() {
     cls = 'mobb';
     const pp = st.mob.p ? fmtPos(st.mob.p).join('  ') : 'venter på GPS-posisjon';
     html = `<div class="bt"><b>MANN OVER BORD</b><span>Ring 112 eller VHF kanal 16 · ${pp}</span></div><button type="button" data-act="mobshare">Del posisjon</button><button type="button" data-act="mobend">Avslutt</button>`;
+  } else if (aisWarnM != null && ships.get(aisWarnM) && ships.get(aisWarnM).cpa) {
+    const v = ships.get(aisWarnM), c = v.cpa;
+    cls = 'aisb';
+    html = `<div class="bt"><b>Skip nærmer seg: ${esc(v.n)}</b><span>Kan passere ${fmtDist(c.d)} unna om ${dur(c.t * 1000)} · ${dec(v.s, 0)} kn · ${esc(shipKind(v.ty).toLowerCase())}</span></div><button type="button" data-act="aisview">Vis</button><button type="button" data-act="aisok">OK</button>`;
   } else if (st.anchor) {
     const a = st.anchor, out = a.now > a.r;
     cls = out ? 'alarmb' : '';
@@ -742,11 +1160,21 @@ function tripStats() {
 /* ---------- kort nederst (punkt i kartet, turmål, tilbud om kart) ---------- */
 let cardT = 0;
 function showCard(html) {
+  aisSel = null;
   const c = $('#card'); c.innerHTML = html; c.hidden = false; followUi();
   clearTimeout(cardT); cardT = setTimeout(closeCard, 45e3);          // forsvinner av seg selv etter 45 s
 }
 $('#card').addEventListener('pointerdown', () => { clearTimeout(cardT); cardT = setTimeout(closeCard, 45e3); });
-function closeCard() { clearTimeout(cardT); $('#card').hidden = true; lyPin.clearLayers(); pin = null; followUi(); }
+/* vis punktene i den delen av kartet som ikke er dekket av banner, kort, knapper og instrumenter */
+function fitFree(pts, maxZoom = 15) {
+  const H = innerHeight, W = innerWidth, box = sel => { const e = $(sel); const r = e && !e.hidden && e.getBoundingClientRect(); return r && r.height ? r : null; };
+  const top = Math.max(0, ...['#top', '#banner'].map(box).filter(Boolean).map(r => r.bottom)) + 16;
+  const low = H - Math.min(H, ...['#card', '#inst'].map(box).filter(Boolean).map(r => r.top)) + 16;
+  const sd = box('#side'), right = sd ? W - sd.left + 12 : 24;
+  if (H - top - low < 120) map.fitBounds(L.latLngBounds(pts).pad(.3), { maxZoom });   // for lite plass: bruk hele kartet
+  else map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [24, top], paddingBottomRight: [right, low], maxZoom });
+}
+function closeCard() { clearTimeout(cardT); $('#card').hidden = true; lyPin.clearLayers(); pin = null; aisSel = null; followUi(); }
 function pinCard(ll, title, sub) {
   pin = [ll.lat, ll.lng];
   lyPin.clearLayers();
@@ -756,9 +1184,15 @@ function pinCard(ll, title, sub) {
   showCard(`<button class="x" type="button" data-act="close" aria-label="Lukk">×</button>
     <h3>${esc(title || 'Valgt punkt')}</h3><div class="k">${esc(sub || pp.join('  '))}</div>
     <div class="big3"><div><span>Avstand</span><b>${fmtDist(d)}</b></div><div><span>Kurs dit</span><b>${d3(b)}</b></div><div><span>Tid</span><b>${dur(d / NM / spd * 3600e3)}</b></div></div>
-    <p>${fix ? 'Fra der båten er nå' : 'Fra hjemmehavna (ingen GPS ennå)'}, rett linje, ved ${dec(spd, 0)} kn.</p>
+    ${wxLine(pin)}<p>${fix ? 'Fra der båten er nå' : 'Fra hjemmehavna (ingen GPS ennå)'}, rett linje, ved ${dec(spd, 0)} kn.</p>
     <p class="warn">«Naviger hit» lager en rett linje. Sjekk sjøkartet for grunner, skjær og land underveis.</p>
     <div class="row"><button class="btn" type="button" data-act="gohere">Naviger hit</button><button class="btn sec" type="button" data-act="sharepin">Del posisjon</button></div>`);
+}
+/* vind og bølger der du holdt fingeren, fra rutenettet i kartet */
+function wxLine(p) {
+  const a = wxAt(p); if (!a) return '';
+  const w = a.w, hs = a.o && a.o[1] != null ? a.o[1] : null, lv = Math.max(lvN(w[1], BOAT.wOk, BOAT.wMax), lvN(hs, BOAT.hOk, BOAT.hMax));
+  return `<p class="wxl l${lv}"><i></i>Vind ${Math.round(w[1])} m/s fra ${DIRS[dirIx(w[2])]}${hs != null ? ` · bølger ${dec(hs, 1)} m` : ''}${wxH ? ` · prognose kl. ${hhmm(a.t)}` : ''}</p>`;
 }
 function destCard(d) {
   pin = null; lyPin.clearLayers();
@@ -816,6 +1250,7 @@ map.on('contextmenu', e => {                                            // høyr
 let tapHints = 0;
 map.on('click', () => {
   if (lp.fired) { lp.fired = false; return; }                            // slippet etter et langt trykk
+  if (!$('#lyp').hidden) { closeLyp(); return; }
   if (!$('#sheet').hidden) { closeSheet(); return; }
   if (!$('#card').hidden) { closeCard(); return; }
   if (tapHints++ < 2) toast('Hold fingeren på kartet for å se avstand og kurs dit');
@@ -830,7 +1265,7 @@ function setLock(on, quiet) {
   bLock.querySelector('.shackle').setAttribute('d', on ? SH_SHUT : SH_OPEN);
   bLock.setAttribute('aria-label', on ? 'Låst. Hold inne i ett sekund for å låse opp.' : 'Lås skjermen for berøring');
   if (on) {
-    lpCancel(); closeCard(); if (!$('#sheet').hidden) closeSheet();
+    lpCancel(); closeCard(); closeLyp(); if (!$('#sheet').hidden) closeSheet();
     if (fix && !st.follow) refollow();
     if (!quiet) toast('Låst mot sjøsprøyt. MOB virker fortsatt. Hold hengelåsen inne for å låse opp.', 5000);
   } else if (!quiet) toast('Låst opp');
@@ -860,6 +1295,7 @@ bLock.addEventListener('contextmenu', e => e.preventDefault());
 /* ---------- meny ---------- */
 function openSheet(t) {
   if (t) tab = t;
+  closeLyp();
   $('#sheet').hidden = false; closeCard(); renderSheet();
   setTimeout(() => followTo(), 50);
 }
@@ -905,20 +1341,26 @@ function sNav() {
   return h;
 }
 function sWx() {
-  if (!wx) return `<h2>Vær her nå</h2><p class="note">${navigator.onLine ? 'Henter vær fra MET…' : 'Trenger nett for å hente vær. Siste prognose vises når den er hentet én gang.'}</p>`;
-  const w = wxNow(), age = Date.now() - wx.t;
-  let h = `<h2>Vær der båten er · MET Norge</h2>`;
-  if (w) {
-    h += `<div class="wxnow"><div class="arrow"><svg viewBox="0 0 24 24" style="transform:rotate(${w.wd + 180}deg)"><path d="M12 2 19 20 12 16 5 20z"/></svg></div><div><b>${Math.round(w.ws)} m/s fra ${DIRS[dirIx(w.wd)]}</b><span>kast ${w.wg != null ? Math.round(w.wg) + ' m/s' : '–'} · ${w.hs != null ? 'bølger ' + dec(w.hs, 1) + ' m' : 'bølger: ingen data her'} · ${Math.round(w.temp)} °C${w.sst != null ? ' · sjø ' + Math.round(w.sst) + ' °C' : ''}</span></div></div>`;
+  const n = ncNow(), w = wx ? wxNow() : null;
+  if (!n && !w) return `<h2>Vær her nå</h2><p class="note">${navigator.onLine ? 'Henter vær fra MET…' : 'Trenger nett for å hente vær. Siste prognose vises når den er hentet én gang.'}</p>`;
+  const ws = n ? n.ws : w.ws, wd = n ? n.wd : w.wd, wg = n ? n.wg : w.wg, temp = n ? n.temp : w.temp, hs = w ? w.hs : null, rain = rainTxt(n);
+  const lv = Math.max(lvN(ws, BOAT.wOk, BOAT.wMax), lvN(hs, BOAT.hOk, BOAT.hMax));
+  let h = `<h2>Akkurat nå der båten er</h2>
+    <div class="wxnow l${lv}"><div class="arrow"><svg viewBox="0 0 24 24" style="transform:rotate(${wd + 180}deg)"><path d="M12 2 19 20 12 16 5 20z"/></svg></div><div><b>${Math.round(ws)} m/s fra ${DIRS[dirIx(wd)]}</b><span>kast ${wg != null ? Math.round(wg) + ' m/s' : '–'} · ${hs != null ? 'bølger ' + dec(hs, 1) + ' m' : 'bølger: ingen data her'} · ${Math.round(temp)} °C${w && w.sst != null ? ' · sjø ' + Math.round(w.sst) + ' °C' : ''}</span>${rain ? `<span class="rain">${esc(rain)}</span>` : ''}</div></div>
+    <p>${n ? `Vind, temperatur og regn fra MET sine målinger og værradar, oppdatert ${hhmm(n.t)}.${hs != null ? ' Bølger fra havmodellen.' : ''}` : `Fra prognosen, oppdatert ${hhmm(wx.t)}.`}</p>`;
+  if (wx) {
+    for (const a of wx.alerts) h += `<div class="alert">⚠︎ ${esc(a.title)}${a.instr ? `<br><small>${esc(a.instr)}</small>` : ''}</div>`;
+    h += `<h2>Neste timer</h2><table class="wx"><tr><th>Kl.</th><th>Vind</th><th>Kast</th><th>Bølger</th><th>Regn</th></tr>`;
+    for (const r of wx.rows) {
+      if (new Date(r.t) < Date.now() - 3600e3) continue;
+      h += `<tr><td>${hhmm(r.t)}</td><td><span class="dot" style="background:${lvl(r.ws, BOAT.wOk, BOAT.wMax)}"></span>${Math.round(r.ws)} ${DIRK[dirIx(r.wd)]}</td><td>${r.wg != null ? Math.round(r.wg) : '–'}</td><td>${r.hs != null ? `<span class="dot" style="background:${lvl(r.hs, BOAT.hOk, BOAT.hMax)}"></span>${dec(r.hs, 1)} m` : '–'}</td><td>${r.pr ? dec(r.pr, 1) + ' mm' : '–'}</td></tr>`;
+    }
+    const age = Date.now() - wx.t;
+    h += `</table><p>Fargene bruker grensene for ${BOAT.n}: grønt under ${BOAT.wOk} m/s og ${dec(BOAT.hOk, 1)} m, rødt fra ${BOAT.wMax} m/s eller ${dec(BOAT.hMax, 1)} m. Vind i m/s, bølger er signifikant bølgehøyde.</p>
+      <p>Prognosen er oppdatert ${hhmm(wx.t)}${age > 3 * 3600e3 ? ' (gammel prognose)' : ''}.</p>`;
   }
-  for (const a of wx.alerts) h += `<div class="alert">⚠︎ ${esc(a.title)}${a.instr ? `<br><small>${esc(a.instr)}</small>` : ''}</div>`;
-  h += `<h2>Neste timer</h2><table class="wx"><tr><th>Kl.</th><th>Vind</th><th>Kast</th><th>Bølger</th><th>Regn</th></tr>`;
-  for (const r of wx.rows) {
-    if (new Date(r.t) < Date.now() - 3600e3) continue;
-    h += `<tr><td>${hhmm(r.t)}</td><td><span class="dot" style="background:${lvl(r.ws, BOAT.wOk, BOAT.wMax)}"></span>${Math.round(r.ws)} ${DIRK[dirIx(r.wd)]}</td><td>${r.wg != null ? Math.round(r.wg) : '–'}</td><td>${r.hs != null ? `<span class="dot" style="background:${lvl(r.hs, BOAT.hOk, BOAT.hMax)}"></span>${dec(r.hs, 1)} m` : '–'}</td><td>${r.pr ? dec(r.pr, 1) + ' mm' : '–'}</td></tr>`;
-  }
-  h += `</table><p>Fargene bruker grensene for ${BOAT.n}: grønt under ${BOAT.wOk} m/s og ${dec(BOAT.hOk, 1)} m, rødt fra ${BOAT.wMax} m/s eller ${dec(BOAT.hMax, 1)} m. Vind i m/s, bølger er signifikant bølgehøyde.</p>
-    <p>Oppdatert ${hhmm(wx.t)}${age > 3 * 3600e3 ? ' (gammel prognose)' : ''}.</p><div class="btnrow"><button class="btn sec" type="button" data-act="wxreload">Oppdater nå</button></div>`;
+  h += `<p class="note">Vind og bølger rundt båten vises også i kartet. Trykk på «Nå» nede til venstre for å se 1–6 timer fram.</p>
+    <div class="btnrow"><button class="btn sec" type="button" data-act="wxreload">Oppdater nå</button></div>`;
   return h;
 }
 function sLog() {
@@ -1034,6 +1476,9 @@ const HELP = `<ul class="help">
   <li><b>Hengelåsen</b> låser kart og knapper mot sjøsprøyt og regn. MOB virker fortsatt. Hold hengelåsen inne i ett sekund for å låse opp.</li>
   <li><b>MOB:</b> hold inne den røde knappen i ett sekund. Posisjonen lagres i det du trykker.</li>
   <li><b>Lys-knappen:</b> A betyr automatisk dag og skumring etter sola. Trykk til månen vises for rødt nattlys.</li>
+  <li><b>Lag-knappen</b> (to lag over hverandre): vind og bølger i kartet, skipstrafikk og de andre kartlagene.</li>
+  <li><b>Vind og bølger:</b> pila viser hvor vinden blåser, tallene er m/s og meter. Grønt er fint for båten, gult krevende og rødt for mye. Trykk på «Nå» nede til venstre for prognosen 1, 2, 3 eller 6 timer fram. Etter fem minutter går den tilbake til nå.</li>
+  <li><b>Skip (AIS):</b> trykk på et skip for navn, fart og hvor nær det kommer. Kan et skip i fart passere nærmere enn 0,2 nm (370 m) innen 6 minutter, piper appen og viser en melding øverst.</li>
 </ul>`;
 function sSet() {
   const seg = (act, cur, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" class="${String(cur) === String(v) ? 'on' : ''}" data-act="${act}" data-id="${v}">${l}</button>`).join('')}</div>`;
@@ -1051,13 +1496,28 @@ function sSet() {
     ${tog('ferry', st.ly.ferry, 'Ferjerute', 'Kristiansand–Hirtshals (rosa, stiplet)')}
     ${tog('dest', st.ly.dest, 'Turmål', 'Stedene fra Båtplan')}
     ${tog('track', st.ly.track, 'Spor', 'Der båten har gått på denne turen (blå)')}
+    ${tog('wx', st.ly.wx, 'Vind og bølger', 'Piler med vind og bølgehøyde fra MET i kartet')}
+    ${tog('ais', st.ly.ais, 'Skipstrafikk (AIS)', st.aisUrl ? 'Skip med AIS i kartet' : 'Krever oppsett, se under')}
     <h2>Varsler</h2>
     ${tog('remind', st.remind, 'Påminnelse om å dra hjem', 'Pip og melding 10 minutter før du bør dra for å være i havn før solnedgang')}
+    <h2 id="aisSec">Skipstrafikk (AIS)</h2>
+    <p>Skip fra Kystverkets åpne AIS-data: ferjer, hurtigbåter, lasteskip, tankskip, losbåter, redningsskøyter og fiskebåter over 15 m. Fritidsbåter under 45 m er ikke med, så hold alltid utkikk.</p>
+    <label class="fld"><span>Adressen til AIS-reléet ditt</span><input id="aisUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://ais-rele.dittnavn.workers.dev" value="${esc(st.aisUrl || '')}"></label>
+    <div class="btnrow"><button class="btn" type="button" data-act="aissave">Lagre og test</button>${st.aisUrl ? '<button class="btn sec" type="button" data-act="aisclear">Fjern</button>' : ''}</div>
+    <p id="aisStat" class="${aisErr ? 'bad' : aisT ? 'ok' : ''}">${esc(aisStatTxt())}</p>
+    ${tog('aisWarn', st.aisWarn, 'Varsle om skip som kommer nær', 'Pip og melding når et skip i fart kan passere nærmere enn 0,2 nm innen 6 minutter')}
+    <details class="guide"${st.aisUrl ? '' : ' open'}><summary>Slik setter du det opp (gratis, ca. 10 minutter)</summary><ol>
+      <li><b>BarentsWatch:</b> Gå til barentswatch.no/minside og lag en bruker. Registrer en ny klient og velg typen <b>AIS-klient</b>. Ta vare på klient-ID-en (ser ut som e-post:navn) og hemmeligheten du lager.</li>
+      <li><b>Cloudflare:</b> Lag en gratis konto på dash.cloudflare.com. Velg Workers &amp; Pages → Create → Worker, kall den for eksempel «ais-rele» og trykk Deploy.</li>
+      <li>Trykk <b>Edit code</b>, slett alt som står der, og lim inn koden fra knappen under. Trykk Deploy.<div class="btnrow"><button class="btn small sec" type="button" data-act="aiscopy">Kopier koden</button></div></li>
+      <li>I workeren: <b>Settings → Variables and Secrets → Add</b>. Lag to av typen Secret: <b>BW_ID</b> med klient-ID-en og <b>BW_SECRET</b> med hemmeligheten. Trykk Deploy.</li>
+      <li>Åpne adressen til workeren (slutter på workers.dev) i Safari. Står det «AIS-reléet virker», limer du adressen inn over og trykker <b>Lagre og test</b>.</li>
+    </ol><p>Adressen lagres bare på denne iPad-en. Hemmeligheten ligger bare hos Cloudflare. Mellomleddet trengs fordi BarentsWatch ikke slipper nettsider rett inn.</p></details>
     <h2>Hjemmehavn</h2><p>${st.home ? 'Lagret på denne iPad-en: ' + fmtPos(st.home).join('  ') + '. Rutene hjem ender her.' : 'Rutene starter og slutter i Mandalselva. Ligg ved brygga hjemme og trykk under, så går rutene helt hjem.'}</p>
     <div class="btnrow"><button class="btn sec" type="button" data-act="sethome"${fix ? '' : ' disabled'}>Sett hjemmehavn der båten er nå</button>${st.home ? '<button class="btn sec" type="button" data-act="clearhome">Fjern</button>' : ''}</div>
     <h2>Slik virker det</h2>${HELP}
     <h2>Demo</h2><div class="btnrow">${demo ? '<button class="btn sec" type="button" data-act="demostop">Avslutt demo</button>' : '<button class="btn sec" type="button" data-act="demo">Start demo</button>'}</div>
-    <h2>Om</h2><p>Båtplan Kartplotter ${VER}. Sjøkart © Kartverket. Vær og bølger © MET Norge. Farleder © Kystverket. Kurs og peilinger er rettvisende (misvisning ved Mandal er rundt 3° øst).</p>
+    <h2>Om</h2><p>Båtplan Kartplotter ${VER}. Sjøkart © Kartverket. Vær og bølger © MET Norge. Farleder © Kystverket. Skipstrafikk © Kystverket og BarentsWatch (NLOD). Kurs og peilinger er rettvisende (misvisning ved Mandal er rundt 3° øst).</p>
     <p class="note">Et hjelpemiddel, ikke godkjent navigasjonsutstyr. Følg sjøkart, sjømerker og godt sjømannskap. Ha alltid VHF og redningsvester om bord.</p>`;
 }
 
@@ -1103,6 +1563,13 @@ $('#bLight').onclick = () => {
   toast({ auto: 'Lys: automatisk dag og skumring etter sola', dag: 'Dagmodus: høy kontrast i sollys', skumring: 'Skumringsmodus: dempet skjerm', natt: 'Nattmodus: rødt lys bevarer nattsynet' }[next]);
 };
 $('#bMenu').onclick = () => { $('#sheet').hidden ? openSheet() : closeSheet(); };
+$('#bLayers').onclick = () => { $('#lyp').hidden ? openLyp() : closeLyp(); };
+$('#wxInfo').onclick = () => openLyp();
+$('#wxTime').onclick = () => {
+  setWxH(WXH[(WXH.indexOf(wxH) + 1) % WXH.length]);
+  toast(wxH ? `Vind og bølger: prognose for kl. ${hhmm(wxT())}` : 'Vind og bølger nå');
+};
+$('#cAis').onclick = () => { toast('Skipstrafikk: ' + aisErrTxt(aisErr || 'net'), 7000); };
 $('#bClose').onclick = closeSheet;
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; renderSheet(); $('#shBody').scrollTop = 0; });
 $('#bMob').addEventListener('pointerdown', mobDown);
@@ -1117,7 +1584,7 @@ $('#cGps').onclick = () => {
 $('#cDemo').onclick = () => stopDemo();
 $('#cNet').onclick = () => toast('Uten nett: viser lagrede kart. Last ned områder under Meny → Offline-kart når du har nett.', 5000);
 $('#cWake').onclick = () => { wake().then(() => toast(wl ? 'Skjermen holdes våken mens appen er åpen' : 'Får ikke holde skjermen våken. Sett Innstillinger → Skjerm og lysstyrke → Autolås → Aldri.', 7000)); };
-window.addEventListener('online', () => { chips(); loadWx(); });
+window.addEventListener('online', () => { chips(); loadWx(); loadNow(); gridLoad(); loadAis(); });
 window.addEventListener('offline', chips);
 document.addEventListener('gesturestart', e => e.preventDefault());
 
@@ -1161,7 +1628,7 @@ function act(act, id) {
     case 'wx': openSheet('wx'); break;
     case 'log': openSheet('log'); break;
     case 'pos': if (fix) pinCard(L.latLng(fix.p), 'Her er båten', fmtPos(fix.p).join('  ')); break;
-    case 'wxreload': loadWx(true); toast('Henter vær…'); break;
+    case 'wxreload': loadWx(true); loadNow(true); toast('Henter vær…'); break;
     case 'gpx': exportGpx(track); break;
     case 'gpxprev': exportGpx(safeJSON(localStorage.getItem('plotter-track-prev'), [])); break;
     case 'newtrip':
@@ -1188,12 +1655,43 @@ function act(act, id) {
     case 'vec': st.vec = +id; save(); drawBoat(); renderSheet(); break;
     case 'tog':
       if (id in st.ly) st.ly[id] = !st.ly[id]; else st[id] = !st[id];
-      save(); layers(); zoomUi(); azCand = null; followTo(); renderSheet(); clock(); break;
-    case 'demo': closeSheet(); startDemo(); break;
+      save(); syncLayers(); zoomUi(); azCand = null; followTo(); renderSheet(); clock(); break;
+    case 'demo': closeSheet(); closeLyp(); startDemo(); break;
+    case 'lypclose': closeLyp(); break;
+    case 'wxh': setWxH(+id); break;
+    case 'aissetup': closeLyp(); openSheet('set'); setTimeout(() => { const e = $('#aisSec'); if (e) e.scrollIntoView({ block: 'start' }); }, 60); break;
+    case 'aissave': aisSave(); break;
+    case 'aisclear': st.aisUrl = ''; save(); aisReset(); syncLayers(); chips(); renderSheet(); toast('AIS-adressen er fjernet fra denne iPad-en'); break;
+    case 'aiscopy': copyRelay(); break;
+    case 'aisview': {
+      const v = ships.get(aisWarnM); if (!v) break;
+      const p = shipPos(v); st.follow = false; followUi();
+      shipCard(v.m);
+      if (fix) fitFree([fix.p, p]); else map.setView(p, 14);
+      break;
+    }
+    case 'aisok': if (aisWarnM != null) aisOk[aisWarnM] = Date.now() + 10 * 60e3; aisWarnM = null; render(); break;
     case 'sethome': if (fix) { st.home = [+fix.p[0].toFixed(5), +fix.p[1].toFixed(5)]; save(); drawOverlays(); renderSheet(); render(); toast('Hjemmehavna er lagret på denne iPad-en'); } break;
     case 'clearhome': st.home = null; save(); drawOverlays(); renderSheet(); render(); break;
     case 'demostop': stopDemo(); renderSheet(); break;
   }
+}
+function aisSave() {
+  const v = (($('#aisUrl') || {}).value || '').trim();
+  if (!v) { toast('Lim inn adressen til AIS-reléet først'); return; }
+  let u; try { u = new URL(v); } catch (e) { toast('Det ser ikke ut som en nettadresse. Den skal starte med https://'); return; }
+  if (u.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(u.hostname)) { toast('Adressen må starte med https://'); return; }
+  st.aisUrl = u.href; st.ly.ais = true; save(); flush();
+  if (!demo) aisReset();
+  const e = $('#aisStat'); if (e) { e.textContent = 'Tester …'; e.className = ''; }
+  const go = () => {
+    if (aisBusy) { setTimeout(go, 300); return; }
+    aisFetch().then(() => {
+      syncLayers(); renderSheet();
+      toast(aisErr ? 'AIS virker ikke ennå. Se meldingen under adressen.' : `AIS virker: ${[...ships.values()].filter(shipLive).length} skip i området`, 4500);
+    });
+  };
+  go();
 }
 document.addEventListener('input', e => {
   if (e.target.id === 'crRange') { st.cruise = +e.target.value; $('#crV').textContent = st.cruise + ' kn'; save(); render(); clock(); }
@@ -1221,8 +1719,9 @@ function begin(withDemo) {
     const u = new URL(location.href); u.searchParams.delete('rute'); history.replaceState(null, '', u.pathname + u.search);
   }
   if (st.follow && !fix) { prog(); map.setView(st.last || homeP(), Math.max(map.getZoom(), 13)); }
-  loadWx(); chips();
+  loadWx(); loadNow(); syncLayers(); chips();
   if (!withDemo) setTimeout(offerOffline, 4000);
+  if (st.news !== VER) { st.news = VER; save(); setTimeout(() => toast('Nytt: vind og bølger i kartet, og skipstrafikk. Trykk på lag-knappen til høyre.', 7000), 2500); }
 }
 $('#bStart').onclick = () => { unlockAudio(); st.seen = true; save(); ready.then(() => begin(false)); };
 $('#bDemo').onclick = () => { unlockAudio(); st.seen = true; save(); ready.then(() => begin(true)); };
@@ -1240,7 +1739,9 @@ applyMode(); zoomUi(); clock(); render(); scaleBar();
 /* etter første gang starter appen rett i kartet */
 if (st.seen) { $('#start').hidden = true; ready.then(() => begin(false)); }
 setInterval(() => { clock(); chips(); if (st.mode === 'auto') applyMode(); if (st.mob && fix) render(); if (notice && notice.until < Date.now()) { notice = null; render(); } }, 1000);
-setInterval(() => { if (started) loadWx(); }, 10 * 60e3);
+setInterval(() => { if (started) { loadWx(); loadNow(); gridLoad(); } }, 10 * 60e3);
+setInterval(() => { if (started) drawWx(); }, 60e3);           // ny hel time: nye piler
+setInterval(aisTick, 2000);
 
 /* ny versjon: last inn med en gang hvis båten ikke er midt i noe, ellers spør i banneret */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
@@ -1248,7 +1749,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => { });
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!had) return;
-    const idle = !st.nav && !st.mob && !st.anchor && !dl && !demo && !locked && $('#sheet').hidden && $('#card').hidden && $('#alarm').hidden;
+    const idle = !st.nav && !st.mob && !st.anchor && !dl && !demo && !locked && $('#sheet').hidden && $('#card').hidden && $('#lyp').hidden && $('#alarm').hidden;
     if (idle) { flush(); location.reload(); } else { updReady = true; render(); }
   });
 }

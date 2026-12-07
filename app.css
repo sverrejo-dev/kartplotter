@@ -38,7 +38,8 @@ body[data-mode=natt] #map{background:#000}
 .chart{transition:filter .4s}
 body[data-mode=skumring] .chart{filter:brightness(.62) contrast(1.15) saturate(.85)}
 body[data-mode=natt] .chart{filter:grayscale(1) invert(1) brightness(.42) contrast(1.4) sepia(1) hue-rotate(-50deg) saturate(5)}
-body[data-mode=natt] .leaflet-overlay-pane,body[data-mode=natt] .leaflet-marker-pane,body[data-mode=natt] .leaflet-routes-pane,body[data-mode=natt] .leaflet-boat-pane{filter:saturate(0) sepia(1) hue-rotate(-50deg) saturate(6) brightness(.8)}
+body[data-mode=natt] .leaflet-overlay-pane,body[data-mode=natt] .leaflet-marker-pane,body[data-mode=natt] .leaflet-routes-pane,body[data-mode=natt] .leaflet-boat-pane,
+body[data-mode=natt] .leaflet-wx-pane,body[data-mode=natt] .leaflet-ais-pane{filter:saturate(0) sepia(1) hue-rotate(-50deg) saturate(6) brightness(.8)}
 .leaflet-container{font:inherit}
 .leaflet-control-attribution{background:var(--panel)!important;color:var(--muted)!important;font-size:11px;border-radius:8px 0 0 0;padding:2px 8px!important}
 .leaflet-control-attribution a{color:var(--muted)!important}
@@ -130,7 +131,7 @@ body[data-mode=natt] .mob{background:#000;color:var(--ink);box-shadow:inset 0 0 
   background:conic-gradient(var(--orange) calc(var(--p,0)*1turn),transparent 0);
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
 #bLock.holding{transform:scale(.96)}
-body.locked #map,body.locked #inst,body.locked #banner,body.locked #card,body.locked .chips,body.locked .clock,body.locked .refollow,
+body.locked #map,body.locked #inst,body.locked #banner,body.locked #card,body.locked .chips,body.locked .clock,body.locked .refollow,body.locked #wxLeg,
 body.locked #side .rb:not(#bLock),body.locked #side .zoom{pointer-events:none}
 body.locked #side .rb:not(#bLock),body.locked #side .zoom{visibility:hidden}
 
@@ -178,10 +179,11 @@ body[data-mode=natt] .cell.mobc{background:#200;color:var(--ink)}
 #banner b{display:block;font-size:20px;font-weight:900;letter-spacing:.01em}
 #banner span{display:block;font-size:15px;font-weight:600;opacity:.9}
 #banner button{height:52px;padding:0 18px;border-radius:14px;background:rgba(255,255,255,.22);font-weight:800;white-space:nowrap}
-#banner:not(.mobb):not(.alarmb) button{background:var(--panel2)}
-#banner:not(.mobb):not(.alarmb) button.pri{background:var(--accent);color:var(--accentInk)}
+#banner.aisb{background:var(--orange);color:#fff}
+#banner:not(.mobb):not(.alarmb):not(.aisb) button{background:var(--panel2)}
+#banner:not(.mobb):not(.alarmb):not(.aisb) button.pri{background:var(--accent);color:var(--accentInk)}
 #banner button.down{transform:scale(.97)}
-body[data-mode=natt] #banner.mobb,body[data-mode=natt] #banner.alarmb{background:#200;color:var(--ink);border:2px solid var(--ink)}
+body[data-mode=natt] #banner.mobb,body[data-mode=natt] #banner.alarmb,body[data-mode=natt] #banner.aisb{background:#200;color:var(--ink);border:2px solid var(--ink)}
 .refollow{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--instH) + 24px + var(--safeB));z-index:910;height:52px;padding:0 20px 0 14px;border-radius:999px;
   background:var(--accent);color:var(--accentInk);font-weight:800;font-size:17px;display:flex;align-items:center;gap:8px;box-shadow:var(--shadow)}
 .refollow svg{width:24px;height:24px;stroke:currentColor;stroke-width:2.4;fill:none}
@@ -197,6 +199,11 @@ body[data-mode=natt] #banner.mobb,body[data-mode=natt] #banner.alarmb{background
 .card .big3 div{display:flex;flex-direction:column}
 .card .big3 b{font:800 28px/1.05 var(--num)}
 .card .big3 span{font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.card .big3 em{font-style:normal;font-size:13px;font-weight:700;color:var(--muted)}
+.card h3 .sdot{display:inline-block;width:14px;height:14px;border-radius:4px;background:var(--sc);margin-right:8px;vertical-align:0}
+.card .warn.dng{background:var(--no);color:#fff}
+.card .wxl{display:flex;align-items:center;gap:8px;color:var(--ink);font-weight:700}
+.card .wxl i{flex:0 0 12px;height:12px;border-radius:50%;background:var(--lv)}
 .card p{margin:6px 0;font-size:15px;color:var(--muted);-webkit-user-select:text;user-select:text}
 .card .warn{color:var(--ink);background:var(--panel2);border-radius:12px;padding:8px 12px;font-weight:600}
 .card .row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
@@ -265,7 +272,8 @@ body[data-mode=natt] .sw::after{background:#300}
 .pack .btn{margin-top:10px}
 .wxnow{display:flex;gap:14px;align-items:center;background:var(--panel2);border-radius:18px;padding:14px}
 .wxnow .arrow{flex:0 0 64px;height:64px;border-radius:50%;background:var(--panel);display:grid;place-items:center}
-.wxnow .arrow svg{width:36px;height:36px;fill:var(--accent)}
+.wxnow .arrow svg{width:36px;height:36px;fill:var(--lv,var(--accent))}
+.wxnow .rain{color:var(--ink);font-weight:800;margin-top:3px}
 .wxnow b{font:800 30px/1.05 var(--num);display:block}
 .wxnow span{font-size:15px;color:var(--muted);font-weight:600;display:block}
 table.wx{width:100%;border-collapse:separate;border-spacing:0 4px;font-size:15px}
@@ -310,6 +318,82 @@ body[data-mode=natt] #toast{background:#200;color:var(--ink);border:1px solid va
 .st-hint{background:#fff;color:#0b1630;border-radius:16px;padding:12px 16px;font-weight:600;margin:16px 0 0}
 .st-warn{color:#9fb1d6;font-size:14px;margin:16px 0 0}
 
+/* ---------- nivå for båten: grønt fint, gult krevende, rødt for mye ---------- */
+.l0{--lv:var(--go)}.l1{--lv:var(--maybe)}.l2{--lv:var(--no)}
+.cell.wxc .l::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--lv);margin-right:6px;vertical-align:0}
+
+/* ---------- vind og bølger i kartet ---------- */
+.leaflet-wx-pane{pointer-events:none}
+.wxm{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:5px;padding:3px 9px 3px 3px;border-radius:999px;
+  background:var(--panel);border:2px solid var(--lv);box-shadow:0 1px 5px rgba(11,22,48,.3);white-space:nowrap;font:800 17px/1 var(--num);color:var(--ink)}
+.wxm i{width:27px;height:27px;border-radius:50%;background:var(--lv);display:grid;place-items:center}
+.wxm i svg{width:19px;height:19px;fill:#fff}
+.wxm.l1 i svg{fill:#0b1630}
+.wxm span{font:800 13px/1 var(--num);color:var(--muted);padding-left:6px;border-left:1.5px solid var(--line)}
+#wxLeg{position:fixed;left:calc(12px + var(--safeL));bottom:calc(var(--instH) + 52px + var(--safeB));z-index:850;display:flex;align-items:stretch;
+  background:var(--panel);box-shadow:var(--shadow);border-radius:16px;overflow:hidden;max-width:calc(100vw - 120px)}
+#wxLeg .lg{padding:7px 12px 7px 14px;text-align:left;display:flex;flex-direction:column;justify-content:center;gap:4px;min-height:54px}
+#wxLeg .lg b{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+#wxMsg{font-size:13px;font-weight:700;white-space:nowrap;display:flex;align-items:center;gap:4px}
+#wxMsg i{width:10px;height:10px;border-radius:50%;background:var(--lv);margin-left:6px}
+#wxMsg i:first-child{margin-left:0}
+#wxTime{min-width:80px;padding:0 12px;border-left:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+#wxTime b{font:800 21px/1 var(--num)}
+#wxTime small{font-size:11px;font-weight:800;color:var(--muted);white-space:nowrap}
+#wxTime.fut{background:var(--orange);color:#fff}
+#wxTime.fut small{color:rgba(255,255,255,.9)}
+#wxLeg button:active{background:var(--panel2)}
+#wxTime.fut:active{background:var(--orange);filter:brightness(.92)}
+body[data-mode=natt] #wxTime.fut{background:#200;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}
+
+/* ---------- skip (AIS) ---------- */
+.c-last{--sc:#159a56}.c-tank{--sc:#a3222d}.c-pass{--sc:#1f4bff}.c-hurtig{--sc:#e2a200}.c-fiske{--sc:#e0517a}.c-spes{--sc:#0b9db1}.c-fritid{--sc:#9440d0}.c-annet{--sc:#68728a}
+.ship{position:relative;width:44px;height:44px}
+.ship svg{position:absolute;left:50%;top:50%;width:var(--sz);height:var(--sz);margin:calc(var(--sz) / -2) 0 0 calc(var(--sz) / -2);
+  fill:var(--sc);stroke:#fff;stroke-width:1.7;stroke-linejoin:round;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45));transition:transform .6s}
+.ship.still svg{width:20px;height:20px;margin:-10px 0 0 -10px}
+.ship .sl{position:absolute;left:38px;top:50%;transform:translateY(-50%);white-space:nowrap;font:800 12px/1.15 system-ui,-apple-system,sans-serif;color:var(--ink);
+  background:var(--panel);border-radius:7px;padding:2px 6px;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.ship .sl small{display:block;font:700 11px/1.1 var(--num);color:var(--muted)}
+.ship.old{opacity:.5}
+.ship.dng::before{content:"";position:absolute;inset:-4px;border-radius:50%;border:3px solid var(--no);animation:ring 1.1s ease-in-out infinite}
+@keyframes ring{50%{transform:scale(1.18);opacity:.35}}
+.aisv{stroke:var(--sc);stroke-dasharray:6 5;stroke-linecap:round;opacity:.9}
+.aisv.dng{stroke:var(--no);stroke-dasharray:none;stroke-width:3.5}
+
+/* ---------- kartlag-panelet ---------- */
+#bLayers.on{background:var(--accent);color:var(--accentInk)}
+#lyp{position:fixed;z-index:940;right:calc(88px + var(--safeR));top:calc(110px + var(--safeT));width:min(400px,calc(100vw - 112px));
+  max-height:calc(100vh - 140px - var(--instH) - var(--safeT) - var(--safeB));overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;
+  background:var(--solid);box-shadow:var(--shadow);border-radius:22px;padding:14px 16px 16px;animation:pop .15s ease-out}
+@keyframes pop{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
+#lyp h3{margin:2px 0 10px;font-size:21px;font-weight:800}
+#lyp .x{position:absolute;right:10px;top:10px}
+.lrow{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line);min-height:68px}
+.lic{flex:0 0 46px;height:46px;border-radius:13px;display:grid;place-items:center;background:var(--panel2)}
+.lic svg{width:27px;height:27px;stroke:var(--accent);fill:none;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
+.lt{flex:1;min-width:0}.lt b{display:block;font-size:17px;font-weight:800}.lt span{display:block;font-size:14px;color:var(--muted);font-weight:600}
+.lseg{margin:0 0 10px}
+.lleg{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;font-weight:700;margin:4px 2px}
+.lleg i{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--lv);margin-right:6px;vertical-align:-1px}
+.lnote{font-size:14px;color:var(--muted);margin:6px 2px 10px}
+.lbtn{margin:0 0 12px}
+.lgrid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;border-top:1px solid var(--line);padding-top:8px}
+.lmini{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700;min-height:52px}
+
+/* ---------- innstillinger: AIS ---------- */
+.fld{display:block;margin:12px 2px 4px}
+.fld span{display:block;font-size:13px;font-weight:800;color:var(--muted);margin-bottom:6px}
+.fld input{width:100%;height:54px;border-radius:14px;border:2px solid var(--line);background:var(--panel2);color:var(--ink);font:600 16px system-ui,-apple-system,sans-serif;
+  padding:0 14px;-webkit-user-select:text;user-select:text;outline:none}
+.fld input:focus{border-color:var(--accent)}
+#aisStat{font-weight:700}
+#aisStat.ok{color:var(--go)}#aisStat.bad{color:var(--no)}
+details.guide{background:var(--panel2);border-radius:14px;padding:2px 14px 6px;margin-top:12px}
+details.guide summary{font-weight:800;padding:12px 0;cursor:pointer;color:var(--ink)}
+details.guide ol{margin:2px 0 8px;padding-left:22px;display:grid;gap:10px;font-size:15px;color:var(--ink)}
+details.guide p{margin:6px 0 8px}
+
 /* ---------- stående iPad / smal skjerm ---------- */
 @media (max-width:900px){
   #inst{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -318,6 +402,7 @@ body[data-mode=natt] #toast{background:#200;color:var(--ink);border:1px solid va
   .cell.mobc{grid-column:span 4}
   .cell .v{font-size:44px}
   #banner{width:calc(100vw - 140px);left:calc(12px + var(--safeL));transform:none}
+  #lyp{width:min(400px,calc(100vw - 108px))}
 }
 @media (max-width:600px){
   #inst{grid-template-columns:repeat(2,1fr)}
@@ -330,4 +415,6 @@ body[data-mode=natt] #toast{background:#200;color:var(--ink);border:1px solid va
   #top{padding-right:96px}
   .clock{display:none}
   .card{width:calc(100vw - 24px)}
+  #wxLeg .lg b{display:none}
+  #lyp{right:calc(76px + var(--safeR))}
 }

@@ -27,6 +27,7 @@
     <button id="cDemo" class="chip demo" type="button" hidden><i></i><span>Demo · trykk for å avslutte</span></button>
     <button id="cNet" class="chip warn" type="button" hidden><i></i><span>Uten nett · lagrede kart</span></button>
     <button id="cWake" class="chip warn" type="button" hidden><i></i><span>Skjermen kan slukke</span></button>
+    <button id="cAis" class="chip warn" type="button" hidden><i></i><span>Skipstrafikk mangler</span></button>
     <span id="cLock" class="chip lockc" hidden><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Låst for berøring</span></span>
   </div>
   <div class="clock"><b id="clk">--:--</b><span id="sun"></span><span id="homeLn" hidden></span></div>
@@ -43,6 +44,9 @@
     <button id="bAuto" type="button" aria-label="Auto-zoom etter fart" aria-pressed="true">AUTO</button>
     <button id="bZout" type="button" aria-label="Zoom ut"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
   </div>
+  <button id="bLayers" class="rb" type="button" aria-label="Kartlag: vind, bølger og skip" aria-expanded="false" title="Kartlag">
+    <svg viewBox="0 0 24 24"><path d="M12 3.5 2.5 9 12 14.5 21.5 9z"/><path d="M2.5 14 12 19.5 21.5 14"/></svg>
+  </button>
   <button id="bLight" class="rb" type="button" aria-label="Lysmodus"></button>
   <button id="bLock" class="rb" type="button" aria-label="Lås skjermen for berøring">
     <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path class="shackle" d="M8 11V8a4 4 0 0 1 7.7-1.6"/></svg>
@@ -55,6 +59,11 @@
   <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="8" fill="none"/></svg>Følg båten</button>
 <div id="card" class="card" hidden></div>
 <div id="scale" aria-hidden="true"><i></i><span></span></div>
+<div id="wxLeg" hidden>
+  <button id="wxInfo" class="lg" type="button" aria-label="Kartlag og forklaring"><b>Vind m/s · bølger m</b><span id="wxMsg"></span></button>
+  <button id="wxTime" type="button"></button>
+</div>
+<div id="lyp" role="dialog" aria-label="Kartlag" hidden></div>
 
 <footer id="inst" aria-live="off"></footer>
 
